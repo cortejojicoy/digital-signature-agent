@@ -228,15 +228,36 @@ function AllowInputMonitoring({
   onCancel?: () => void;
 }) {
   const firstTime = permission.state === 'unknown';
+  // After Allow / Open Settings: macOS applies the switch when the agent starts.
+  const [asked, setAsked] = useState(false);
   return (
     <Notice
       tone="info"
       role="status"
       actions={
         <>
-          <Button size="sm" variant="primary" icon="external" onClick={onAllow}>
-            {firstTime ? 'Allow' : 'Open Settings'}
-          </Button>
+          {asked ? (
+            <Button size="sm" variant="primary" icon="refresh" onClick={() => void window.agent.restartAgent()}>
+              Restart agent
+            </Button>
+          ) : (
+            <Button
+              size="sm"
+              variant="primary"
+              icon="external"
+              onClick={() => {
+                setAsked(true);
+                onAllow();
+              }}
+            >
+              {firstTime ? 'Allow' : 'Open Settings'}
+            </Button>
+          )}
+          {asked && (
+            <Button size="sm" icon="external" onClick={onAllow}>
+              Open Settings again
+            </Button>
+          )}
           {onCancel && (
             <Button size="sm" icon="x" onClick={onCancel}>
               Cancel
@@ -260,7 +281,7 @@ function AllowInputMonitoring({
           In <strong>Input Monitoring</strong>, turn on <strong>{permission.appName}</strong>.
         </>
       )}{' '}
-      {onCancel ? 'The set-up carries on by itself.' : 'Then it’s ready.'}
+      {asked ? 'Turned it on? Restart the agent so macOS applies it.' : onCancel ? 'The set-up carries on by itself.' : 'Then it’s ready.'}
     </Notice>
   );
 }
