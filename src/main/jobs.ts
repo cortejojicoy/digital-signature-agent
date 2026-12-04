@@ -6,12 +6,13 @@
 // The job's content comes from the server, never from the link, and it must
 // belong to the user this machine was paired for. A login link claims a
 // `login` job instead, then runs the same confirm, sign and complete.
-import type { AgentApi, AgentJob, Credentials } from './api';
+import type { AgentApi, AgentJob, CardProof, Credentials } from './api';
 import { ApiError } from './api';
-import { canonicalMessage } from './canonical';
+import { boundPayloadHash, canonicalMessage } from './canonical';
 import { CertificateError } from './certificates';
 import { isKeyStoreError, type KeyStore } from './keystore';
 import { isUuid, type JobLink, type LoginLink } from './protocol';
+import { cardLabel, cardRequirementProblem, isRfidError, NO_RFID, type CardTap, type Rfid, type RfidErrorCode } from './rfid';
 import type { PairedServer, Store } from './store';
 
 export type JobOutcome =
@@ -31,6 +32,22 @@ export interface ConfirmRequest {
  * approval without one.
  */
 export type Approval = boolean | { approved: boolean; password?: string };
+
+/**
+ * What the confirm window shows while it waits for the ID card
+ * (rfid-uplb-binding-plan.html, "Binding flow").
+ */
+export interface CardPrompt {
+  /** "UPLB ID". */
+  label: string;
+  /** The bound card's hint; absent when binding a card. */
+  hint?: string;
+  /** Binding a new card rather than signing with the bound one. */
+  bind: boolean;
+  /** Why the last tap didn't count; the window keeps waiting. */
+  error?: string;
+  code?: RfidErrorCode;
+}
 
 /** Why the confirm window asks again: a wrong or missing certificate password. */
 export interface RetryReason {
@@ -58,11 +75,23 @@ export interface JobDeps {
   /** A certificate pairing's certificate name, for the OS prompt (pkcs12-key-storage-plan.md §6.7). */
   certificateName?(server: PairedServer): string | undefined;
   onUnauthorized?(server: PairedServer): void;
+  /** Card readers. Without them, a job that needs a card fails with a clear message. */
+  rfid?: Rfid;
+  /** Keyboard-type readers the user set up ("vid:pid"). */
+  wedgeDevices?(): string[];
+  /** Shows "Tap your card", again with an error after a tap that didn't count; null once the card is read. */
+  onCardPrompt?(jobId: string, prompt: CardPrompt | null): void;
+  /** Aborted when the user declines or closes the window while the card is awaited. */
+  cardSignal?(jobId: string): AbortSignal | undefined;
 }
 
 // `login` is not here: it only arrives through a login link (validateLogin).
-const ALLOWED_PURPOSES = new Set(['sign_receipt', 'transfer']);
+const ALLOWED_PURPOSES = new Set(['sign_receipt', 'transfer', 'bind_card']);
 const MAX_TEXT = 300;
+/** How long the window waits for a tap, at most (and never past the job's expiry). */
+const CARD_TIMEOUT_MS = 120_000;
+/** Pause after a reader error before waiting again, so a broken reader doesn't spin. */
+const READER_RETRY_MS = 1_000;
 const MATCH_CODE = /^\d{2}-\d{2}$/;
 
 export class JobRunner {
@@ -139,12 +168,13 @@ export class JobRunner {
   }
 
   private async confirmAndSign(api: AgentApi, creds: Credentials, job: AgentJob, server: PairedServer): Promise<JobOutcome> {
-    const message = canonicalMessage(job.purpose, job.nonce, job.user_id, job.payload_hash);
     const sign =
       this.deps.signIdentity ??
       ((s: PairedServer, m: Buffer, r: string, w?: Buffer) => this.deps.keystore.sign(s.identityKeyId, m, r, w));
     let signature: Buffer;
     let retry: RetryReason | undefined;
+    // Read once, after the first Approve; a certificate password retry reuses it.
+    let card: CardTap | undefined;
     for (;;) {
       const answer = await this.deps.confirm({ job, server }, retry);
       const approval = typeof answer === 'boolean' ? { approved: answer } : answer;
@@ -152,11 +182,18 @@ export class JobRunner {
         await api.rejectJob(creds, job.uuid, 'declined').catch(() => {});
         return { result: 'rejected', jobId: job.uuid, reason: 'declined' };
       }
+      if (job.rfid?.required && !card) {
+        const read = await this.readCard(api, creds, job);
+        if ('result' in read) return read;
+        card = read;
+      }
+      const payloadHash = card ? boundPayloadHash(job.payload_hash, card.digest) : job.payload_hash;
+      const message = canonicalMessage(job.purpose, job.nonce, job.user_id, payloadHash);
       try {
         signature = await sign(
           server,
           Buffer.from(message, 'utf8'),
-          promptReason(job, server, this.deps.certificateName?.(server)),
+          promptReason(job, server, this.deps.certificateName?.(server), card),
           this.deps.parentWindow?.(),
           approval.password,
         );
@@ -175,12 +212,67 @@ export class JobRunner {
       }
     }
 
+    const cardProof: CardProof | undefined = card && { digest: card.digest, transport: card.transport, card_type: card.cardType };
     try {
-      await api.completeJob(creds, job.uuid, signature.toString('base64'));
+      await api.completeJob(creds, job.uuid, signature.toString('base64'), cardProof);
     } catch (err) {
       return failure(job.uuid, err);
     }
     return { result: 'completed', jobId: job.uuid };
+  }
+
+  /**
+   * Waits for a fresh tap of the ID card (rfid-uplb-binding-plan.html). A tap
+   * that doesn't count (wrong card, reader hiccup, wrong kind of reader)
+   * shows why and keeps waiting; timeout and Decline end the job.
+   */
+  private async readCard(api: AgentApi, creds: Credentials, job: AgentJob): Promise<CardTap | JobOutcome> {
+    const need = job.rfid!;
+    const rfid = this.deps.rfid ?? NO_RFID;
+    const expires = Date.parse(job.expires_at);
+    const deadline = Math.min(Date.now() + CARD_TIMEOUT_MS, Number.isFinite(expires) ? expires : Infinity);
+    const signal = this.deps.cardSignal?.(job.uuid);
+    const base: CardPrompt = { label: cardLabel(need), hint: need.hint ?? undefined, bind: job.purpose === 'bind_card' };
+    let last: Pick<CardPrompt, 'error' | 'code'> = {};
+    try {
+      for (;;) {
+        this.deps.onCardPrompt?.(job.uuid, { ...base, ...last });
+        const timeoutMs = deadline - Date.now();
+        if (timeoutMs < 1_000) return await this.endForCard(api, creds, job, 'card_timeout');
+        try {
+          const tap = await rfid.tapCard({
+            salt: Buffer.from(need.salt, 'base64url'),
+            timeoutMs,
+            wedgeDevices: this.deps.wedgeDevices?.() ?? [],
+            expectHint: need.hint ?? undefined,
+            transports: need.transports,
+            signal,
+          });
+          this.deps.onCardPrompt?.(job.uuid, null);
+          return tap;
+        } catch (err) {
+          if (!isRfidError(err, 'E_WRONG_CARD', 'E_RANDOM_UID', 'E_TRANSPORT', 'E_READER')) throw err;
+          last = { error: err.message, code: err.code };
+          if (err.code === 'E_READER') await new Promise((resolve) => setTimeout(resolve, READER_RETRY_MS));
+        }
+      }
+    } catch (err) {
+      if (isRfidError(err, 'E_CANCELLED')) {
+        await api.rejectJob(creds, job.uuid, 'declined').catch(() => {});
+        return { result: 'rejected', jobId: job.uuid, reason: 'declined' };
+      }
+      if (isRfidError(err, 'E_TIMEOUT')) return this.endForCard(api, creds, job, 'card_timeout');
+      if (isRfidError(err, 'E_UNSUPPORTED')) {
+        await api.rejectJob(creds, job.uuid, 'card_unsupported').catch(() => {});
+        return { result: 'failed', jobId: job.uuid, error: err.message, code: 'card_unsupported' };
+      }
+      return failure(job.uuid, err);
+    }
+  }
+
+  private async endForCard(api: AgentApi, creds: Credentials, job: AgentJob, reason: 'card_timeout'): Promise<JobOutcome> {
+    await api.rejectJob(creds, job.uuid, reason).catch(() => {});
+    return { result: 'rejected', jobId: job.uuid, reason };
   }
 }
 
@@ -188,7 +280,8 @@ const NOT_PAIRED =
   "This computer isn't paired with the app you're signing in to. Pair it first: open the website and choose Pair this computer.";
 
 /** What the Touch ID / Hello prompt says the key is for. */
-function promptReason(job: AgentJob, server: PairedServer, certificateName?: string): string {
+function promptReason(job: AgentJob, server: PairedServer, certificateName?: string, card?: CardTap): string {
+  if (job.purpose === 'bind_card') return `bind your ${cardLabel(job.rfid)} (card ${card?.hint ?? '?'}) to your signature on ${server.name}`;
   if (job.purpose === 'login') return `sign in to ${server.name} (code ${job.login!.match_code})`;
   if (job.purpose === 'transfer') return `move ${job.transfer!.name}'s signature to ${job.transfer!.device}`;
   if (certificateName) return `sign "${job.document.title}" with your certificate (${certificateName})`;
@@ -204,6 +297,7 @@ export function validateJob(job: AgentJob, link: JobLink, server: PairedServer):
   if (job.purpose === 'transfer' && (!isText(job.transfer?.name) || !isText(job.transfer?.device))) {
     return 'the transfer is missing its name or computer';
   }
+  if (job.purpose === 'bind_card' && job.rfid?.required !== true) return 'the card binding has no card requirement';
   return commonProblem(job);
 }
 
@@ -227,6 +321,8 @@ export function validateLogin(job: AgentJob, server: PairedServer): string | nul
 /** Checks every job shares: the optional requesting app, and a buildable canonical message. */
 function commonProblem(job: AgentJob): string | null {
   if (job.requesting_app != null && !isText(job.requesting_app.name)) return 'the job names an invalid requesting app';
+  const cardProblem = cardRequirementProblem(job.rfid);
+  if (cardProblem) return cardProblem;
   try {
     canonicalMessage(job.purpose, job.nonce, job.user_id, job.payload_hash);
   } catch (err) {

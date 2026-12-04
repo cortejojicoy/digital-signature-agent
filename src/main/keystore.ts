@@ -2,6 +2,8 @@
 // JS holds key ids and receives public keys and signatures, never key material.
 import path from 'node:path';
 
+import type { RfidAddon } from './rfid';
+
 export type Protection = 'secure_enclave' | 'tpm' | 'software';
 export type Algorithm = 'ES256' | 'RS256';
 /** Where a pairing's identity key comes from (pkcs12-key-storage-plan.md §4). */
@@ -108,7 +110,8 @@ export interface Sealer {
   openData(sealed: Buffer): Buffer;
 }
 
-export interface NativeModule extends KeyStore, Sealer {
+/** The addon also drives ID card readers (rfid-uplb-binding-plan.html); older builds lack those functions. */
+export interface NativeModule extends KeyStore, Sealer, Partial<RfidAddon> {
   configure(o: { keyDirectory: string }): void;
 }
 
