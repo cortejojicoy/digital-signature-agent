@@ -1,5 +1,6 @@
 // App lifecycle, single-instance lock, protocol links, tray and windows
 // (desktop-agent-plan.md §7).
+import { execFile } from 'node:child_process';
 import { X509Certificate, randomBytes } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
@@ -85,6 +86,27 @@ function permissionAppName(): string {
   return app.isPackaged ? app.getName() : 'Electron (or the terminal running npm run dev)';
 }
 
+/**
+ * Clears this app's own Input Monitoring entry, so macOS asks again for this
+ * exact copy. A build signed ad hoc (the free build) is known to macOS by its
+ * hash: after an update or reinstall the switch that's on in System Settings
+ * belongs to the old copy, and this one stays denied. Its own bundle id only;
+ * needs no admin rights. False when it couldn't (npm run dev, not macOS).
+ */
+async function resetInputMonitoring(): Promise<boolean> {
+  if (process.platform !== 'darwin' || !app.isPackaged) return false;
+  let bundleId = 'com.kukux.signagent';
+  try {
+    const plist = await fs.readFile(path.join(path.dirname(process.execPath), '..', 'Info.plist'), 'utf8');
+    bundleId = /<key>CFBundleIdentifier<\/key>\s*<string>([^<]+)<\/string>/.exec(plist)?.[1] ?? bundleId;
+  } catch {
+    // Keep electron-builder.yml's appId.
+  }
+  return new Promise((resolve) => {
+    execFile('/usr/bin/tccutil', ['reset', 'ListenEvent', bundleId], { timeout: 10_000 }, (err) => resolve(!err));
+  });
+}
+
 function inputMonitoringHelp(): string {
   return `Allow ${permissionAppName()} under Input Monitoring so it can read keyboard-type card readers.`;
 }
@@ -160,6 +182,8 @@ function main(): void {
   let rfid: Rfid = NO_RFID;
   // A running keyboard-reader set-up, so the page can cancel it.
   let identifyAbort: AbortController | null = null;
+  // Input Monitoring was reset this run (resetInputMonitoring): don't clear a switch the user just turned on.
+  let inputMonitoringReset = false;
 
   const deliver = (raw: string) => {
     if (agent) void agent.handleLink(raw);
@@ -962,13 +986,26 @@ function main(): void {
     });
     handle(IPC.getInputMonitoring, (): InputMonitoringView => ({ state: rfid.inputMonitoring(), appName: permissionAppName() }));
     handle(IPC.allowInputMonitoring, async (): Promise<InputMonitoringView> => {
-      // First time: the system prompt ("… would like to receive keystrokes"),
-      // whose Open System Settings goes straight to the switch.
       let state = rfid.inputMonitoring();
+      // Denied, though the switch may well be on: it can belong to an older copy
+      // of this app (see resetInputMonitoring). Clear it, once per run, so the
+      // fresh prompt below is for this copy.
+      if (state === 'denied' && !inputMonitoringReset && (await resetInputMonitoring())) {
+        inputMonitoringReset = true;
+        state = rfid.inputMonitoring();
+      }
+      // The system prompt ("… would like to receive keystrokes"), whose Open
+      // System Settings goes straight to the switch.
       if (state === 'unknown') state = await rfid.requestInputMonitoring();
-      // Answered No before: no prompt any more, so open Settings at Input Monitoring.
+      // Answered No for this copy: no prompt any more, so open Settings at Input Monitoring.
       else if (state === 'denied') await shell.openExternal(INPUT_MONITORING_SETTINGS);
       return { state, appName: permissionAppName() };
+    });
+    // macOS applies Input Monitoring to an app when it starts: after the switch
+    // is turned on, a restart makes it count.
+    handle(IPC.restartAgent, () => {
+      app.relaunch();
+      app.exit(0);
     });
     handle(IPC.removeKeyboardReader, async (id: unknown) => {
       await settings!.update({ wedgeDevices: settings!.get().wedgeDevices.filter((d) => d !== String(id)) });
