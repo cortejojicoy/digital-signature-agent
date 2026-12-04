@@ -600,6 +600,40 @@ Napi::Value RfidIdentifyHidReader(const Napi::CallbackInfo& info) {
         });
 }
 
+const char* inputAccessName(rfid::InputAccess a) {
+    switch (a) {
+        case rfid::InputAccess::NotNeeded: return "not_needed";
+        case rfid::InputAccess::Granted: return "granted";
+        case rfid::InputAccess::Denied: return "denied";
+        default: return "unknown";
+    }
+}
+
+// rfidInputMonitoring() → "not_needed" | "granted" | "denied" | "unknown"
+// The macOS permission a keyboard-type reader needs. A cheap check, made
+// once a second while the set-up waits for the user to allow it.
+Napi::Value RfidInputMonitoring(const Napi::CallbackInfo& info) {
+    return Napi::String::New(info.Env(), inputAccessName(rfid::inputMonitoringAccess()));
+}
+
+// rfidRequestInputMonitoring() → Promise<state>: shows the system prompt
+// while the answer is unknown. Off the main thread, and not behind a card
+// wait (no g_rfidMutex).
+Napi::Value RfidRequestInputMonitoring(const Napi::CallbackInfo& info) {
+    auto state = std::make_shared<rfid::InputAccess>(rfid::InputAccess::Unknown);
+    auto* worker = new Worker(
+        info.Env(),
+        [state] {
+            rfid::requestInputMonitoring();
+            *state = rfid::inputMonitoringAccess();
+        },
+        [state](Napi::Env env) -> Napi::Value { return Napi::String::New(env, inputAccessName(*state)); },
+        /*keyLock=*/false);
+    Napi::Promise promise = worker->promise();
+    worker->Queue();
+    return promise;
+}
+
 // Test hooks: the pure functions behind the digest and ATR classification.
 Napi::Value RfidCardDigestForTest(const Napi::CallbackInfo& info) {
     Napi::Env env = info.Env();
@@ -655,6 +689,8 @@ Napi::Object Init(Napi::Env env, Napi::Object exports) {
     exports.Set("rfidWaitForTap", Napi::Function::New(env, RfidWaitForTap));
     exports.Set("rfidCancel", Napi::Function::New(env, RfidCancel));
     exports.Set("rfidIdentifyHidReader", Napi::Function::New(env, RfidIdentifyHidReader));
+    exports.Set("rfidInputMonitoring", Napi::Function::New(env, RfidInputMonitoring));
+    exports.Set("rfidRequestInputMonitoring", Napi::Function::New(env, RfidRequestInputMonitoring));
     exports.Set("_rfidCardDigest", Napi::Function::New(env, RfidCardDigestForTest));
     exports.Set("_rfidClassifyAtr", Napi::Function::New(env, RfidClassifyAtrForTest));
     exports.Set("_rfidKeyBurst", Napi::Function::New(env, RfidKeyBurstForTest));

@@ -40,6 +40,8 @@ export const IPC = {
   identifyKeyboardReader: 'agent:identify-keyboard-reader',
   cancelIdentifyKeyboardReader: 'agent:cancel-identify-keyboard-reader',
   removeKeyboardReader: 'agent:remove-keyboard-reader',
+  getInputMonitoring: 'agent:get-input-monitoring',
+  allowInputMonitoring: 'agent:allow-input-monitoring',
   // main → renderer events
   statusChanged: 'agent:status-changed',
   pairingProgress: 'agent:pairing-progress',
@@ -261,7 +263,17 @@ export interface CardReadersView {
 
 export type IdentifyReaderResult =
   | { ok: true; reader: CardReaderView }
-  | { ok: false; error: string; code: 'timeout' | 'cancelled' | 'failed' | 'too_many' };
+  /** `permission`: macOS Input Monitoring isn't allowed yet (allowInputMonitoring). */
+  | { ok: false; error: string; code: 'timeout' | 'cancelled' | 'failed' | 'too_many' | 'permission' };
+
+/**
+ * macOS's Input Monitoring permission, which keyboard-type readers need.
+ * `appName`: what System Settings lists (Electron under npm run dev).
+ */
+export interface InputMonitoringView {
+  state: 'not_needed' | 'granted' | 'denied' | 'unknown';
+  appName: string;
+}
 
 export type JobState =
   | { state: 'waiting_for_os_prompt' }
@@ -367,6 +379,13 @@ export interface AgentBridge {
   identifyKeyboardReader(): Promise<IdentifyReaderResult>;
   cancelIdentifyKeyboardReader(): Promise<void>;
   removeKeyboardReader(id: string): Promise<void>;
+  getInputMonitoring(): Promise<InputMonitoringView>;
+  /**
+   * Asks for Input Monitoring the only ways macOS allows: the system prompt
+   * the first time, then System Settings opened at the switch. Doesn't wait
+   * for the answer: poll getInputMonitoring().
+   */
+  allowInputMonitoring(): Promise<InputMonitoringView>;
   onStatusChanged(cb: () => void): () => void;
   onPairingProgress(cb: (p: PairingProgressView) => void): () => void;
   /** `certificate`: the agent is in certificate mode, so pair with the password screen (§3.1). */

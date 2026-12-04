@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useState } from 'react';
 
-import type { CardReadersView } from '../../shared/ipc';
+import type { CardReadersView, InputMonitoringView } from '../../shared/ipc';
 import { Icon } from '../icons';
 import { Button, Hint, IconButton, Notice, PageHeader } from '../ui';
 
 const POLL_MS = 3000;
+// While macOS's permission is being allowed: how often to look for the answer.
+const PERMISSION_POLL_MS = 1000;
 
 /** The readers plugged in now, refreshed every few seconds while mounted. */
 export function useCardReaders(): CardReadersView | null {
@@ -36,7 +38,11 @@ export function cardReaderSummary(view: CardReadersView): string {
 // only listens to ones set up here.
 export function CardReaderSettingsView({ onBack }: { onBack: () => void }) {
   const [view, setView] = useState<CardReadersView | null>(null);
-  const [identifying, setIdentifying] = useState(false);
+  // Set-up of a keyboard-type reader: allow macOS's Input Monitoring if needed, then tap a card.
+  const [phase, setPhase] = useState<'idle' | 'permission' | 'identifying'>('idle');
+  const [permission, setPermission] = useState<InputMonitoringView | null>(null);
+  // Allowed during this set-up: macOS may want the agent reopened before it hears the reader.
+  const [justAllowed, setJustAllowed] = useState(false);
   const [note, setNote] = useState<{ tone: 'error' | 'info'; text: string } | null>(null);
 
   const refresh = useCallback(() => {
@@ -52,15 +58,52 @@ export function CardReaderSettingsView({ onBack }: { onBack: () => void }) {
   // Leaving mid set-up stops the wait.
   useEffect(() => () => void window.agent.cancelIdentifyKeyboardReader(), []);
 
-  const identify = async () => {
+  const identify = useCallback(async () => {
     setNote(null);
-    setIdentifying(true);
+    setPhase('identifying');
     const result = await window.agent.identifyKeyboardReader();
-    setIdentifying(false);
+    if (!result.ok && result.code === 'permission') {
+      setPermission(await window.agent.allowInputMonitoring());
+      setPhase('permission');
+      return;
+    }
+    setPhase('idle');
     if (result.ok) setNote({ tone: 'info', text: `${result.reader.name} is set up.` });
-    else if (result.code !== 'cancelled') setNote({ tone: 'error', text: result.error });
+    else if (result.code === 'timeout' && justAllowed) {
+      setNote({ tone: 'error', text: `${result.error} If macOS offered to quit and reopen the agent, do that, then set up again.` });
+    } else if (result.code !== 'cancelled') setNote({ tone: 'error', text: result.error });
     refresh();
+  }, [justAllowed, refresh]);
+
+  // Plug and play as far as macOS allows: the system prompt the first time,
+  // System Settings opened at the switch after that, and the set-up goes on
+  // by itself once it's allowed.
+  const setUp = async () => {
+    setNote(null);
+    const current = await window.agent.getInputMonitoring();
+    if (current.state === 'granted' || current.state === 'not_needed') {
+      void identify();
+      return;
+    }
+    setPermission(current);
+    setPhase('permission');
+    setPermission(await window.agent.allowInputMonitoring());
   };
+
+  useEffect(() => {
+    if (phase !== 'permission') return;
+    const timer = setInterval(() => {
+      void window.agent.getInputMonitoring().then((p) => {
+        setPermission(p);
+        if (p.state === 'granted' || p.state === 'not_needed') {
+          setJustAllowed(true);
+          void identify();
+        }
+      });
+    }, PERMISSION_POLL_MS);
+    return () => clearInterval(timer);
+  }, [phase, identify]);
+
   const remove = (id: string) => void window.agent.removeKeyboardReader(id).then(refresh);
 
   const smartCard = view?.readers.filter((r) => r.transport === 'pcsc') ?? [];
@@ -114,17 +157,19 @@ export function CardReaderSettingsView({ onBack }: { onBack: () => void }) {
             })}
           </ul>
         )}
-        {identifying ? (
+        {phase === 'permission' && permission && <AllowInputMonitoring permission={permission} onCancel={() => setPhase('idle')} />}
+        {phase === 'identifying' && (
           <>
-            <Hint>Tap any card on the keyboard-type reader now.</Hint>
+            <Hint>{justAllowed ? 'Allowed. ' : ''}Tap any card on the keyboard-type reader now.</Hint>
             <Button icon="x" onClick={() => void window.agent.cancelIdentifyKeyboardReader()}>
               Cancel
             </Button>
           </>
-        ) : (
+        )}
+        {phase === 'idle' && (
           <>
             <p className="sub">A reader that types the card number like a keyboard. Set it up so the agent knows it.</p>
-            <Button icon="plus" onClick={() => void identify()}>
+            <Button icon="plus" onClick={() => void setUp()}>
               Set up keyboard-type reader
             </Button>
           </>
@@ -136,5 +181,42 @@ export function CardReaderSettingsView({ onBack }: { onBack: () => void }) {
         )}
       </section>
     </main>
+  );
+}
+
+/**
+ * macOS asks for Input Monitoring before an app may read a keyboard-type
+ * reader. The first time the system prompt is up; after that System Settings
+ * opens at the list. Either way the set-up carries on by itself once allowed.
+ */
+function AllowInputMonitoring({ permission, onCancel }: { permission: InputMonitoringView; onCancel: () => void }) {
+  const firstTime = permission.state === 'unknown';
+  return (
+    <Notice
+      tone="info"
+      role="status"
+      actions={
+        <>
+          <Button size="sm" variant="primary" icon="external" onClick={() => void window.agent.allowInputMonitoring()}>
+            {firstTime ? 'Ask again' : 'Open Settings'}
+          </Button>
+          <Button size="sm" icon="x" onClick={onCancel}>
+            Cancel
+          </Button>
+        </>
+      }
+    >
+      <strong>Allow keyboard-type readers.</strong>{' '}
+      {firstTime ? (
+        <>
+          macOS is asking: choose <strong>Open System Settings</strong>, then turn on <strong>{permission.appName}</strong>.
+        </>
+      ) : (
+        <>
+          In <strong>Input Monitoring</strong>, turn on <strong>{permission.appName}</strong>.
+        </>
+      )}{' '}
+      The set-up carries on by itself.
+    </Notice>
   );
 }

@@ -100,6 +100,16 @@ std::vector<Reader> listHidReaders(const std::vector<std::string>& allowed);
 // timeout or cancel.
 std::optional<Reader> identifyHidReader(Millis timeout, const Cancel& cancel);
 
+// macOS's Input Monitoring permission, which reading a keyboard-type reader
+// needs. Windows needs none (NotNeeded). No app can turn it on for itself:
+// requestInputMonitoring() shows the system prompt the first time (Unknown),
+// and after that the user turns it on in System Settings.
+enum class InputAccess { NotNeeded, Granted, Denied, Unknown };
+InputAccess inputMonitoringAccess();
+// Shows the system prompt while the answer is Unknown; true when granted.
+// Doesn't wait for the user: poll inputMonitoringAccess() for the answer.
+bool requestInputMonitoring();
+
 // A backend that taps `uid` once, 300 ms after arm(), on a reader called
 // "Simulated reader". For development without hardware (KUKUX_RFID_FAKE_UID).
 std::unique_ptr<ReaderBackend> makeFakeBackend(const Bytes& uid);

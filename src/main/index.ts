@@ -32,6 +32,7 @@ import {
   type CardReadersView,
   type CardReaderView,
   type IdentifyReaderResult,
+  type InputMonitoringView,
   type JobState,
   type JobView,
   type KeyStorageView,
@@ -74,6 +75,19 @@ const CERTIFICATE_FILE_TTL_MS = 5 * 60_000;
 const MAX_CERTIFICATE_FILE = 64 * 1024;
 // Checked PDFs the page may ask to open in the PDF viewer, by token.
 const MAX_VERIFIED_FILES = 20;
+
+// System Settings → Privacy & Security → Input Monitoring, which keyboard-type
+// card readers need on macOS. No app can turn it on for itself.
+const INPUT_MONITORING_SETTINGS = 'x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent';
+
+/** What System Settings lists for this process: under npm run dev, macOS asks for Electron or its terminal. */
+function permissionAppName(): string {
+  return app.isPackaged ? app.getName() : 'Electron (or the terminal running npm run dev)';
+}
+
+function inputMonitoringHelp(): string {
+  return `Allow ${permissionAppName()} under Input Monitoring so it can read keyboard-type card readers.`;
+}
 
 // ── Single instance + protocol registration (§7.2) ──
 
@@ -874,6 +888,11 @@ function main(): void {
       if ([...confirms.values()].some((p) => p.card)) {
         return { ok: false, code: 'failed', error: 'Finish the signing request that is waiting for your card first.' };
       }
+      // macOS: without Input Monitoring the set-up hears nothing. The page asks for it first.
+      const access = rfid.inputMonitoring();
+      if (access === 'denied' || access === 'unknown') {
+        return { ok: false, code: 'permission', error: inputMonitoringHelp() };
+      }
       identifyAbort?.abort();
       const abort = new AbortController();
       identifyAbort = abort;
@@ -891,6 +910,16 @@ function main(): void {
     });
     handle(IPC.cancelIdentifyKeyboardReader, () => {
       identifyAbort?.abort();
+    });
+    handle(IPC.getInputMonitoring, (): InputMonitoringView => ({ state: rfid.inputMonitoring(), appName: permissionAppName() }));
+    handle(IPC.allowInputMonitoring, async (): Promise<InputMonitoringView> => {
+      // First time: the system prompt ("… would like to receive keystrokes"),
+      // whose Open System Settings goes straight to the switch.
+      let state = rfid.inputMonitoring();
+      if (state === 'unknown') state = await rfid.requestInputMonitoring();
+      // Answered No before: no prompt any more, so open Settings at Input Monitoring.
+      else if (state === 'denied') await shell.openExternal(INPUT_MONITORING_SETTINGS);
+      return { state, appName: permissionAppName() };
     });
     handle(IPC.removeKeyboardReader, async (id: unknown) => {
       await settings!.update({ wedgeDevices: settings!.get().wedgeDevices.filter((d) => d !== String(id)) });

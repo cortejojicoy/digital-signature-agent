@@ -296,6 +296,19 @@ std::vector<Reader> listHidReaders(const std::vector<std::string>& allowed) {
     return out;
 }
 
+InputAccess inputMonitoringAccess() {
+    switch (IOHIDCheckAccess(kIOHIDRequestTypeListenEvent)) {
+        case kIOHIDAccessTypeGranted: return InputAccess::Granted;
+        case kIOHIDAccessTypeDenied: return InputAccess::Denied;
+        default: return InputAccess::Unknown;
+    }
+}
+
+bool requestInputMonitoring() {
+    // Returns at once; the prompt stays up until the user answers it.
+    return IOHIDRequestAccess(kIOHIDRequestTypeListenEvent);
+}
+
 std::optional<Reader> identifyHidReader(Millis timeout, const Cancel& cancel) {
     // No device is seized: the user's own keyboard keeps working. Faster than
     // 50 ms per key, all the way to Enter, is a machine, not a person.

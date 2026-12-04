@@ -94,3 +94,11 @@ test('rfidWaitForTap validates its options', () => {
   assert.throws(() => ks.rfidWaitForTap({ salt: SALT, timeoutMs: 1000, wedgeDevices: ['FFFF:0035'] }), TypeError);
   assert.throws(() => ks.rfidWaitForTap({ salt: SALT, timeoutMs: 1000, wedgeDevices: 'ffff:0035' }), TypeError);
 });
+
+test('rfidInputMonitoring answers a known state, and the request resolves one', async () => {
+  const states = ['not_needed', 'granted', 'denied', 'unknown'];
+  assert.ok(states.includes(ks.rfidInputMonitoring()));
+  if (process.platform === 'win32') assert.equal(ks.rfidInputMonitoring(), 'not_needed');
+  // On a Mac whose answer is still unknown this shows the system prompt; CI's is decided.
+  if (ks.rfidInputMonitoring() !== 'unknown') assert.ok(states.includes(await ks.rfidRequestInputMonitoring()));
+});
