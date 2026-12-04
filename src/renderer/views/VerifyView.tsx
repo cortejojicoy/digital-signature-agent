@@ -144,51 +144,54 @@ function Report({ report, onAnother, onBack }: { report: VerifyReportView; onAno
 
       {!report.paired && <Notice tone="info">Pair with UPLB Signature to check the record.</Notice>}
 
-      <section className="card">
-        <div className="row">
-          <span className="tile tile-xs tile-file">
-            <Icon name="file" />
-          </span>
-          <div className="grow">
-            <div className="title selectable verify-file-name">{document?.title ?? report.fileName}</div>
-            <div className="sub">
-              {[document?.title ? report.fileName : null, formatSize(report.size), versionLine(verdict, document)].filter(Boolean).join(' · ')}
+      {/* The view's one scrolling region: the signatures and the file's facts. */}
+      <div className="page-fill page-stack">
+        <section className="card">
+          <div className="row">
+            <span className="tile tile-xs tile-file">
+              <Icon name="file" />
+            </span>
+            <div className="grow">
+              <div className="title selectable verify-file-name">{document?.title ?? report.fileName}</div>
+              <div className="sub">
+                {[document?.title ? report.fileName : null, formatSize(report.size), versionLine(verdict, document)].filter(Boolean).join(' · ')}
+              </div>
             </div>
           </div>
-        </div>
 
-        {record && record.slots.length > 0 && (
-          <ul className="slot-list" aria-label="Signatures">
-            {record.slots.map((slot, i) => (
-              <SlotRow key={`${slot.slot}|${i}`} slot={slot} />
+          {record && record.slots.length > 0 && (
+            <ul className="slot-list" aria-label="Signatures">
+              {record.slots.map((slot, i) => (
+                <SlotRow key={`${slot.slot}|${i}`} slot={slot} />
+              ))}
+            </ul>
+          )}
+        </section>
+
+        <section className="card" aria-labelledby="this-file-title">
+          <h2 id="this-file-title" className="card-label">
+            This file
+          </h2>
+          <dl className="facts facts-small">
+            {describeEmbedded(inspection, report.trustIssuer, { recordChecked: record !== null }).map(([label, value]) => (
+              <FactRow key={label} label={label} value={value} />
             ))}
-          </ul>
-        )}
-      </section>
-
-      <section className="card" aria-labelledby="this-file-title">
-        <h2 id="this-file-title" className="card-label">
-          This file
-        </h2>
-        <dl className="facts facts-small">
-          {describeEmbedded(inspection, report.trustIssuer, { recordChecked: record !== null }).map(([label, value]) => (
-            <FactRow key={label} label={label} value={value} />
-          ))}
-        </dl>
-        <details>
-          <summary>Fingerprint</summary>
-          <dl className="facts facts-small selectable">
-            <dt>SHA-256</dt>
-            <dd className="mono">{inspection.sha256}</dd>
-            {inspection.signedRevisionSha256 && inspection.signedRevisionSha256 !== inspection.sha256 && (
-              <>
-                <dt>As signed</dt>
-                <dd className="mono">{inspection.signedRevisionSha256}</dd>
-              </>
-            )}
           </dl>
-        </details>
-      </section>
+          <details>
+            <summary>Fingerprint</summary>
+            <dl className="facts facts-small selectable">
+              <dt>SHA-256</dt>
+              <dd className="mono">{inspection.sha256}</dd>
+              {inspection.signedRevisionSha256 && inspection.signedRevisionSha256 !== inspection.sha256 && (
+                <>
+                  <dt>As signed</dt>
+                  <dd className="mono">{inspection.signedRevisionSha256}</dd>
+                </>
+              )}
+            </dl>
+          </details>
+        </section>
+      </div>
 
       {openError && (
         <Notice tone="error" role="alert">

@@ -59,8 +59,8 @@ export function PairView({ initialOrigin = '', initialCode = '', onDone, onCerti
   // One signature per app on this computer: say so before the user submits.
   const holder = servers.find((s) => sameOrigin(s.origin, origin));
 
-  const unpair = async (serverId: string) => {
-    if (await unpairing.unpair(serverId)) setFailure(null);
+  const unpair = async (serverId: string, serverName?: string) => {
+    if (await unpairing.unpair(serverId, serverName)) setFailure(null);
   };
   const removeAnyway = async () => {
     if (await unpairing.removeAnyway()) setFailure(null);
@@ -113,7 +113,7 @@ export function PairView({ initialOrigin = '', initialCode = '', onDone, onCerti
         onBack={running ? undefined : onDone}
       />
 
-      <section className="card">
+      <section className="card page-fill">
         <label className="field">
           <span className="field-label">App address</span>
           <span className="input-wrap">
@@ -141,7 +141,7 @@ export function PairView({ initialOrigin = '', initialCode = '', onDone, onCerti
                 size="sm"
                 icon="unlink"
                 disabled={!!unpairing.busy || !!unpairing.offline}
-                onClick={() => void unpair(holder.id)}
+                onClick={() => void unpair(holder.id, holder.name)}
               >
                 {unpairing.busy ? 'Unpairing…' : `Unpair ${holder.name}`}
               </Button>
@@ -218,7 +218,7 @@ export function PairView({ initialOrigin = '', initialCode = '', onDone, onCerti
                     size="sm"
                     icon="unlink"
                     disabled={!!unpairing.busy || !!unpairing.offline}
-                    onClick={() => void unpair(failure.serverId!)}
+                    onClick={() => void unpair(failure.serverId!, failure.serverName)}
                   >
                     {unpairing.busy ? 'Unpairing…' : `Unpair ${failure.serverName ?? 'that app'}`}
                   </Button>

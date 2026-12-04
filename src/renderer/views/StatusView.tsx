@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 
-import type { CardReadersView, CertificateView, KeySourceView, ServerView, StatusView as Status, UpdateView } from '../../shared/ipc';
+import type { CertificateView, KeySourceView, ServerView, StatusView as Status, UpdateView } from '../../shared/ipc';
 import { Icon } from '../icons';
 import { deviceTypeLabel, formatDate, keyStorageLabel, presenceLabel } from '../labels';
 import { Button, Hint, IconButton, Notice, displayOrigin, monogram } from '../ui';
-import { OfflinePrompt, useUnpair } from '../unpair';
+import { ConfirmUnpair, OfflinePrompt, useUnpair } from '../unpair';
 import { AboutDialog } from './AboutDialog';
+import { cardReaderSummary, useCardReaders } from './CardReaderSettingsView';
 import { KeyStorageView } from './KeyStorageView';
 
 interface Props {
@@ -14,9 +15,10 @@ interface Props {
   onChangeStorage: () => void;
   onImport: () => void;
   onVerify: () => void;
+  onCardReader: () => void;
 }
 
-export function StatusView({ onPair, onChangeStorage, onImport, onVerify }: Props) {
+export function StatusView({ onPair, onChangeStorage, onImport, onVerify, onCardReader }: Props) {
   const [status, setStatus] = useState<Status | null>(null);
 
   const refresh = useCallback(() => {
@@ -36,12 +38,10 @@ export function StatusView({ onPair, onChangeStorage, onImport, onVerify }: Prop
 
   return (
     <main className="page">
-      <Header status={status} />
+      <Header status={status} onChanged={refresh} />
       <ComputerCard status={status} onChange={onChangeStorage} onImport={onImport} onChanged={refresh} />
       <AppsCard status={status} onPair={onPair} onChanged={refresh} />
-      <VerifyCard onVerify={onVerify} />
-      <CardReaderCard />
-      <DeveloperCard status={status} onChanged={refresh} />
+      <Tools onVerify={onVerify} onCardReader={onCardReader} />
     </main>
   );
 }
@@ -210,6 +210,8 @@ function AppsCard({ status, onPair, onChanged }: { status: Status; onPair: () =>
   // "Keep" on the notice about the other storage's pairings (certificate-password-pairing-plan.md §5.3).
   const [keepMixed, setKeepMixed] = useState(false);
   const unpairing = useUnpair(onChanged);
+  // The app whose Unpair was clicked: it asks before anything happens (agent-window-and-unpair-sync-plan.md B5).
+  const [confirming, setConfirming] = useState<string | null>(null);
 
   const storage = status.keyStorage;
   const selected: KeySourceView = storage.selected ?? 'platform';
@@ -231,7 +233,7 @@ function AppsCard({ status, onPair, onChanged }: { status: Status; onPair: () =>
   };
 
   return (
-    <section className="card apps-card" aria-labelledby="apps-title">
+    <section className="card apps-card page-fill" aria-labelledby="apps-title">
       <div className="card-head">
         <h2 id="apps-title" className="card-label">
           Paired apps
@@ -306,15 +308,26 @@ function AppsCard({ status, onPair, onChanged }: { status: Status; onPair: () =>
                 otherStorage={s.keySource !== selected}
                 busy={unpairing.busy === s.id}
                 offline={unpairing.offline?.serverId === s.id}
-                onUnpair={() => void unpairing.unpair(s.id)}
+                confirming={confirming === s.id}
+                onUnpair={() => setConfirming(s.id)}
                 prompt={
-                  unpairing.offline?.serverId === s.id && (
+                  unpairing.offline?.serverId === s.id ? (
                     <OfflinePrompt
                       serverName={unpairing.offline.serverName}
                       busy={unpairing.busy === s.id}
                       onRemove={() => void unpairing.removeAnyway()}
                       onKeep={unpairing.keep}
                     />
+                  ) : (
+                    confirming === s.id && (
+                      <ConfirmUnpair
+                        serverName={s.name}
+                        userName={s.userName}
+                        busy={unpairing.busy === s.id}
+                        onKeep={() => setConfirming(null)}
+                        onUnpair={() => void unpairing.unpair(s.id, s.name).finally(() => setConfirming(null))}
+                      />
+                    )
                   )
                 }
               />
@@ -357,6 +370,7 @@ function AppItem({
   otherStorage,
   busy,
   offline,
+  confirming,
   onUnpair,
   prompt,
 }: {
@@ -364,6 +378,7 @@ function AppItem({
   otherStorage: boolean;
   busy: boolean;
   offline: boolean;
+  confirming: boolean;
   onUnpair: () => void;
   prompt: ReactNode;
 }) {
@@ -396,153 +411,47 @@ function AppItem({
         )}
         {prompt}
       </div>
-      <Button size="sm" icon="unlink" disabled={busy || offline} onClick={onUnpair}>
+      <Button size="sm" icon="unlink" disabled={busy || offline || confirming} onClick={onUnpair}>
         {busy ? 'Unpairing…' : 'Unpair'}
       </Button>
     </li>
   );
 }
 
-// ── Verify a PDF ──
+// ── Tools: verify a PDF, the ID card reader ──
 
-function VerifyCard({ onVerify }: { onVerify: () => void }) {
+// One row of two, so the paired apps keep the room
+// (agent-window-and-unpair-sync-plan.md A3). The card reader opens its own screen.
+function Tools({ onVerify, onCardReader }: { onVerify: () => void; onCardReader: () => void }) {
+  const readers = useCardReaders();
+  const summary = readers ? cardReaderSummary(readers) : '…';
   return (
-    <section className="card compact-card">
-      <div className="row">
+    <nav className="tools" aria-label="Tools">
+      <button type="button" className="tool-btn" onClick={onVerify}>
         <span className="tile tile-xs tile-neutral">
           <Icon name="document" />
         </span>
         <span className="grow">
           <span className="toggle-title">Verify a PDF</span>
-          <span className="sub">Check a signed file against its record</span>
+          <span className="sub">Check a signed file</span>
         </span>
-        <Button size="sm" iconEnd="forward" onClick={onVerify}>
-          Verify
-        </Button>
-      </div>
-    </section>
-  );
-}
-
-// ── ID card reader (rfid-uplb-binding-plan.html) ──
-
-// Smart-card (PC/SC) readers need no set-up. Keyboard-type readers type the
-// card number like a keyboard, so the agent only listens to ones set up here.
-function CardReaderCard() {
-  const [view, setView] = useState<CardReadersView | null>(null);
-  const [identifying, setIdentifying] = useState(false);
-  const [note, setNote] = useState<{ tone: 'error' | 'info'; text: string } | null>(null);
-
-  const refresh = useCallback(() => {
-    void window.agent.getCardReaders().then(setView);
-  }, []);
-
-  useEffect(() => {
-    refresh();
-    const timer = setInterval(refresh, 3000);
-    return () => clearInterval(timer);
-  }, [refresh]);
-
-  if (!view) return null;
-
-  const identify = async () => {
-    setNote(null);
-    setIdentifying(true);
-    const result = await window.agent.identifyKeyboardReader();
-    setIdentifying(false);
-    if (result.ok) setNote({ tone: 'info', text: `${result.reader.name} is set up.` });
-    else if (result.code !== 'cancelled') setNote({ tone: 'error', text: result.error });
-    refresh();
-  };
-  const remove = (id: string) => void window.agent.removeKeyboardReader(id).then(refresh);
-
-  const smartCard = view.readers.filter((r) => r.transport === 'pcsc');
-  const summary = view.error
-    ? view.error
-    : smartCard.length > 0
-      ? smartCard.map((r) => r.name).join(', ')
-      : view.keyboardReaders.length > 0
-        ? 'Keyboard-type reader only'
-        : 'No reader plugged in';
-
-  return (
-    <section className="card compact-card" aria-labelledby="reader-title">
-      <div className="row">
+      </button>
+      <button type="button" className="tool-btn" onClick={onCardReader} title={summary}>
         <span className="tile tile-xs tile-neutral">
           <Icon name="idCard" />
         </span>
         <span className="grow">
-          <span id="reader-title" className="toggle-title">
-            ID card reader
-          </span>
+          <span className="toggle-title">Card reader</span>
           <span className="sub">{summary}</span>
         </span>
-        {identifying ? (
-          <Button size="sm" icon="x" onClick={() => void window.agent.cancelIdentifyKeyboardReader()}>
-            Cancel
-          </Button>
-        ) : (
-          <Button size="sm" icon="plus" onClick={() => void identify()} title="Set up a reader that types the card number">
-            Keyboard-type
-          </Button>
-        )}
-      </div>
-      {identifying && <Hint>Tap any card on the keyboard-type reader now.</Hint>}
-      {note && (
-        <Notice tone={note.tone} role={note.tone === 'error' ? 'alert' : 'status'}>
-          {note.text}
-        </Notice>
-      )}
-      {view.keyboardReaders.length > 0 && (
-        <ul className="reader-list">
-          {view.keyboardReaders.map((id) => {
-            const plugged = view.readers.find((r) => r.id === id && r.transport === 'hid_wedge');
-            return (
-              <li key={id}>
-                <span className="grow">
-                  <span className="title">{plugged?.name ?? `Keyboard-type reader (${id})`}</span>
-                  <span className="sub">{plugged ? 'Plugged in' : 'Not plugged in'}</span>
-                </span>
-                <IconButton icon="trash" label="Remove this reader" onClick={() => remove(id)} />
-              </li>
-            );
-          })}
-        </ul>
-      )}
-    </section>
-  );
-}
-
-// ── Developer mode ──
-
-function DeveloperCard({ status, onChanged }: { status: Status; onChanged: () => void }) {
-  const dev = status.developerMode;
-  return (
-    <section className="card dev-card">
-      <label className="toggle-row">
-        <span className="tile tile-xs tile-neutral">
-          <Icon name="code" />
-        </span>
-        <span className="grow">
-          <span className="toggle-title">Developer mode</span>
-          <span className="sub">{dev.locked ? 'Always on in npm run dev' : 'Allow local HTTP apps for testing'}</span>
-        </span>
-        <input
-          type="checkbox"
-          role="switch"
-          className="switch"
-          checked={dev.on}
-          disabled={dev.locked}
-          onChange={(e) => void window.agent.setDeveloperMode(e.target.checked).then(onChanged)}
-        />
-      </label>
-    </section>
+      </button>
+    </nav>
   );
 }
 
 // ── Header: name, version and the update control ──
 
-function Header({ status }: { status: Status }) {
+function Header({ status, onChanged }: { status: Status; onChanged: () => void }) {
   const [update, setUpdate] = useState<UpdateView>({ state: 'idle' });
   const [showAbout, setShowAbout] = useState(false);
   const closeAbout = useCallback(() => setShowAbout(false), []);
@@ -630,6 +539,8 @@ function Header({ status }: { status: Status }) {
           platform={status.platform}
           capabilities={status.capabilities}
           update={update}
+          developerMode={status.developerMode}
+          onDeveloperMode={(on) => void window.agent.setDeveloperMode(on).then(onChanged)}
           onClose={closeAbout}
         />
       )}
