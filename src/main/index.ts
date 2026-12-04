@@ -29,6 +29,9 @@ import {
   type CertificatePreviewResult,
   type CertificateRemoveResult,
   type CertificateView,
+  type CardReadersView,
+  type CardReaderView,
+  type IdentifyReaderResult,
   type JobState,
   type JobView,
   type KeyStorageView,
@@ -43,12 +46,13 @@ import {
 import { Agent, type CertificateSummary } from './agent';
 import { CertificateError, CertificateStore } from './certificates';
 import { APP_ORIGIN, appUrl, handleAppScheme, registerAppScheme } from './app-protocol';
-import type { Approval, ConfirmRequest, JobOutcome, RetryReason } from './jobs';
+import type { Approval, CardPrompt, ConfirmRequest, JobOutcome, RetryReason } from './jobs';
 import { loadNativeKeyStore, type Capabilities, type KeySource, type Sealer } from './keystore';
 import { PairingError, type PairingProgress } from './pairing';
 import { SCHEME, linkFromArgv, pdfFromArgv } from './protocol';
 import { AVOID_KEYCHAIN } from './build-info';
-import { SettingsStore } from './settings';
+import { cardLabel, createRfid, isRfidError, NO_RFID, type Rfid, type RfidAddon } from './rfid';
+import { MAX_WEDGE_DEVICES, SettingsStore } from './settings';
 import { Store, sealedTokenCipher, type TokenCipher } from './store';
 import { ALL_RELEASES_PAGE } from './release';
 import { checkForUpdates, getUpdateStatus, installUpdate, startUpdater } from './updater';
@@ -116,9 +120,20 @@ function main(): void {
     window: BrowserWindow;
     resolve: (answer: Approval) => void;
     decided: boolean;
+    /** What the window shows once Approve (and the card, if any) is done. */
+    afterApprove?: JobState;
+    /** Waiting for the ID card (rfid-uplb-binding-plan.html): Decline or close aborts. */
+    card?: { prompt: CardPrompt; readers: CardReaderView[]; timer?: ReturnType<typeof setInterval> };
+    cardAbort?: AbortController;
+    /** The card was read; a certificate password retry doesn't ask for it again. */
+    cardRead?: boolean;
   }
   const confirms = new Map<string, PendingConfirm>();
   let activeConfirm: PendingConfirm | null = null;
+  // ID card readers: the addon's, or none in an older build.
+  let rfid: Rfid = NO_RFID;
+  // A running keyboard-reader set-up, so the page can cancel it.
+  let identifyAbort: AbortController | null = null;
 
   const deliver = (raw: string) => {
     if (agent) void agent.handleLink(raw);
@@ -167,6 +182,7 @@ function main(): void {
     if (process.platform === 'darwin') app.dock?.hide();
 
     const keystore = loadNativeKeyStore(APP_ROOT, { keyDirectory: path.join(app.getPath('userData'), 'keys') });
+    if (typeof keystore.rfidWaitForTap === 'function') rfid = createRfid(keystore as RfidAddon);
     const store = new Store(app.getPath('userData'), tokenCipher(keystore));
     await store.load();
     settings = new SettingsStore(app.getPath('userData'));
@@ -193,6 +209,15 @@ function main(): void {
       keyStorage: () => settings?.get().keyStorage ?? null,
       confirm: openConfirm,
       parentWindow: () => activeConfirm?.window.getNativeWindowHandle(),
+      rfid,
+      wedgeDevices: () => settings?.get().wedgeDevices ?? [],
+      onCardPrompt: showCardPrompt,
+      cardSignal: (jobId) => {
+        const pending = confirms.get(jobId);
+        if (!pending) return undefined;
+        pending.cardAbort ??= new AbortController();
+        return pending.cardAbort.signal;
+      },
       onPairLink: (link) => {
         const win = showMainWindow();
         // Certificate mode pairs on the password screen, without address or code fields
@@ -311,6 +336,8 @@ function main(): void {
 
       window.on('closed', () => {
         clearTimeout(timer);
+        pending.cardAbort?.abort();
+        if (pending.card?.timer) clearInterval(pending.card.timer);
         decide(request.job.uuid, false);
         confirms.delete(request.job.uuid);
         if (activeConfirm === pending) activeConfirm = null;
@@ -326,17 +353,64 @@ function main(): void {
 
   function decide(jobId: string, approved: boolean, password?: string): void {
     const pending = confirms.get(jobId);
-    if (!pending || pending.decided) return;
+    if (!pending) return;
+    // Decline while the window waits for the ID card: stop waiting; the job runner rejects the job.
+    if (pending.decided && !approved && pending.card) {
+      pending.cardAbort?.abort();
+      return;
+    }
+    if (pending.decided) return;
     pending.decided = true;
     if (approved) {
       // Keep the window open as the parent of the Touch ID / Hello prompt,
       // or to ask again if the certificate password is wrong.
       activeConfirm = pending;
-      sendJobState(jobId, { state: password === undefined ? 'waiting_for_os_prompt' : 'signing' });
+      const next: JobState = { state: password === undefined ? 'waiting_for_os_prompt' : 'signing' };
+      pending.afterApprove = next;
+      // A job that needs the card shows the card prompt first (showCardPrompt).
+      if (!pending.request.job.rfid?.required || pending.cardRead) sendJobState(jobId, next);
     } else if (!pending.window.isDestroyed()) {
       pending.window.close();
     }
     pending.resolve(approved ? { approved, password } : false);
+  }
+
+  /**
+   * The job runner waits for the ID card: show it in the job's window, with
+   * the readers plugged in (re-read every 1.5 s). null: the card was read.
+   */
+  function showCardPrompt(jobId: string, prompt: CardPrompt | null): void {
+    const pending = confirms.get(jobId);
+    if (!pending) return;
+    if (prompt === null) {
+      if (pending.card?.timer) clearInterval(pending.card.timer);
+      pending.card = undefined;
+      pending.cardRead = true;
+      sendJobState(jobId, pending.afterApprove ?? { state: 'waiting_for_os_prompt' });
+      return;
+    }
+    const send = () => {
+      const card = pending.card;
+      if (!card) return;
+      const { label, hint, bind, error } = card.prompt;
+      sendJobState(jobId, { state: 'waiting_for_card', label, hint, bind, error, readers: card.readers });
+    };
+    const refreshReaders = async () => {
+      const readers = await rfid.listReaders(settings?.get().wedgeDevices ?? []).catch(() => [] as CardReaderView[]);
+      if (!pending.card) return;
+      if (JSON.stringify(readers) !== JSON.stringify(pending.card.readers)) {
+        pending.card.readers = readers;
+        send();
+      }
+    };
+    if (pending.card) {
+      pending.card.prompt = prompt;
+    } else {
+      pending.card = { prompt, readers: [] };
+      pending.card.timer = setInterval(() => void refreshReaders(), 1500);
+      void refreshReaders();
+    }
+    send();
   }
 
   function sendJobState(jobId: string, state: JobState): void {
@@ -691,6 +765,9 @@ function main(): void {
             ? { matchCode: job.login.match_code, browser: job.login.browser ?? '', ip: job.login.ip ?? '' }
             : undefined,
         transfer: job.purpose === 'transfer' && job.transfer ? { name: job.transfer.name, device: job.transfer.device } : undefined,
+        card: job.rfid?.required
+          ? { label: cardLabel(job.rfid), hint: job.rfid.hint ?? undefined, bind: job.purpose === 'bind_card' }
+          : undefined,
         certificateName: agent!.servers().find((s) => s.id === server.id)?.certificateName,
         passwordRequired: server.keySource === 'pkcs12',
       };
@@ -776,6 +853,47 @@ function main(): void {
       } catch (err) {
         return certificateFailure(err);
       }
+    });
+
+    // ── ID card readers (rfid-uplb-binding-plan.html) ──
+
+    handle(IPC.getCardReaders, async (): Promise<CardReadersView> => {
+      const keyboardReaders = settings!.get().wedgeDevices;
+      try {
+        return { readers: await rfid.listReaders(keyboardReaders), keyboardReaders };
+      } catch (err) {
+        return { readers: [], keyboardReaders, error: err instanceof Error ? err.message : String(err) };
+      }
+    });
+    handle(IPC.identifyKeyboardReader, async (): Promise<IdentifyReaderResult> => {
+      const known = settings!.get().wedgeDevices;
+      if (known.length >= MAX_WEDGE_DEVICES) {
+        return { ok: false, code: 'too_many', error: `At most ${MAX_WEDGE_DEVICES} keyboard-type readers. Remove one first.` };
+      }
+      // The reader wait and the set-up share the addon's one card wait.
+      if ([...confirms.values()].some((p) => p.card)) {
+        return { ok: false, code: 'failed', error: 'Finish the signing request that is waiting for your card first.' };
+      }
+      identifyAbort?.abort();
+      const abort = new AbortController();
+      identifyAbort = abort;
+      try {
+        const reader = await rfid.identifyKeyboardReader({ timeoutMs: 30_000, signal: abort.signal });
+        if (!reader) return { ok: false, code: 'timeout', error: 'No card number was typed by a reader. Tap the card again, or check the reader.' };
+        await settings!.update({ wedgeDevices: [...known, reader.id] });
+        return { ok: true, reader };
+      } catch (err) {
+        if (isRfidError(err, 'E_CANCELLED')) return { ok: false, code: 'cancelled', error: 'Cancelled.' };
+        return { ok: false, code: 'failed', error: err instanceof Error ? err.message : String(err) };
+      } finally {
+        if (identifyAbort === abort) identifyAbort = null;
+      }
+    });
+    handle(IPC.cancelIdentifyKeyboardReader, () => {
+      identifyAbort?.abort();
+    });
+    handle(IPC.removeKeyboardReader, async (id: unknown) => {
+      await settings!.update({ wedgeDevices: settings!.get().wedgeDevices.filter((d) => d !== String(id)) });
     });
   }
 }

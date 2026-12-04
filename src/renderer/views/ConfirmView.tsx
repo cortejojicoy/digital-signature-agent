@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 
-import type { JobState, JobView } from '../../shared/ipc';
+import type { CardReaderView, JobState, JobView } from '../../shared/ipc';
 import { Icon } from '../icons';
 import { currentPlatform, deviceTypeLabel, presenceLabel, protectionLabel } from '../labels';
 import { AppHeader, Button, Hint, Notice, PasswordField, ResultView, displayOrigin } from '../ui';
@@ -38,12 +38,14 @@ function useArmedAfterFocus(): boolean {
 const PURPOSES: Record<string, string> = {
   sign_receipt: 'Sign a document',
   transfer: 'Move your signature',
+  bind_card: 'Bind your ID card',
 };
 
 // What the finished states say, per purpose.
 const WORDS = {
   sign: { busy: 'Signing…', done: 'Signed', declined: 'Declined', nothing: 'Nothing was signed.', failed: 'Signing failed' },
   login: { busy: 'Signing in…', done: 'Signed in', declined: 'Denied', nothing: 'Nobody was signed in.', failed: 'Sign-in failed' },
+  bind: { busy: 'Binding…', done: 'Card bound', declined: 'Cancelled', nothing: 'No card was bound.', failed: 'Binding failed' },
 };
 
 // Confirm window for each job (desktop-agent-plan.md §7.4). This is UX: the
@@ -78,7 +80,7 @@ export function ConfirmView({ jobId }: { jobId: string }) {
   if (job === null) return <ResultView tone="neutral" title="Request expired" sub="Start again in the web app." />;
 
   const platform = currentPlatform();
-  const words = job.login ? WORDS.login : WORDS.sign;
+  const words = job.login ? WORDS.login : job.card?.bind ? WORDS.bind : WORDS.sign;
   const subject = `“${job.login ? job.serverName : job.documentTitle}”`;
 
   if (state) {
@@ -87,9 +89,14 @@ export function ConfirmView({ jobId }: { jobId: string }) {
         return <ResultView tone="busy" title={words.busy} sub={subject} />;
       case 'waiting_for_os_prompt':
         return <ResultView tone="busy" title={`Approve with ${presenceLabel(platform, job.userPresence)}`} sub={subject} />;
+      case 'waiting_for_card':
+        return <CardPromptView state={state} subject={subject} onCancel={() => void window.agent.rejectJob(jobId)} />;
       case 'completed':
         return <ResultView title={words.done} sub="Return to your browser." />;
       case 'rejected':
+        if (state.reason === 'card_timeout') {
+          return <ResultView tone="neutral" title="No card was tapped" sub={`${words.nothing} Start again in your browser.`} />;
+        }
         return <ResultView tone="neutral" title={words.declined} sub={words.nothing} />;
       case 'failed':
         return (
@@ -226,7 +233,13 @@ export function ConfirmView({ jobId }: { jobId: string }) {
             <Icon name="document" size={20} />
           </span>
           <div className="grow">
-            <div className="sub">{job.requestingApp ? `Requested by ${job.requestingApp}` : PURPOSES[job.purpose] ?? job.purpose}</div>
+            <div className="sub">
+              {job.requestingApp
+                ? `Requested by ${job.requestingApp}`
+                : job.card?.bind
+                  ? `Bind your ${job.card.label}`
+                  : (PURPOSES[job.purpose] ?? job.purpose)}
+            </div>
             <div className="document-title">{job.documentTitle}</div>
           </div>
         </div>
@@ -249,12 +262,59 @@ export function ConfirmView({ jobId }: { jobId: string }) {
               <dd>{key}</dd>
             </>
           )}
+          {job.card && (
+            <>
+              <dt>{job.card.label}</dt>
+              <dd>{job.card.bind ? 'Tap the card after Approve' : job.card.hint ? `Card ${job.card.hint} · tap after Approve` : 'Tap after Approve'}</dd>
+            </>
+          )}
         </dl>
       </section>
 
       {passwordField}
       <Hint>Only if you just started this in your browser.</Hint>
       {actions}
+    </main>
+  );
+}
+
+/**
+ * After Approve, when the job needs the holder's ID card (rfid-uplb-binding-plan.html).
+ * The main process re-sends this state as readers come and go, and with
+ * `error` after a tap that didn't count. Cancel stops the wait.
+ */
+function CardPromptView({
+  state,
+  subject,
+  onCancel,
+}: {
+  state: { label: string; hint?: string; bind: boolean; error?: string; readers: CardReaderView[] };
+  subject: string;
+  onCancel: () => void;
+}) {
+  const readers = state.readers;
+  const title = state.bind ? `Tap the ${state.label} to bind` : `Tap your ${state.label}`;
+  const sub = state.bind ? 'Hold it on the reader for a moment.' : state.hint ? `Card ${state.hint} · for ${subject}` : `For ${subject}`;
+  return (
+    <main className="page page-center" aria-live="polite">
+      <div className="tap-icon" aria-hidden="true">
+        <Icon name="idCard" size={30} stroke={1.75} />
+      </div>
+      <div>
+        <h1 className="result-title">{title}</h1>
+        <p className="result-sub">{sub}</p>
+      </div>
+      {state.error && (
+        <Notice tone="error" role="alert">
+          {state.error}
+        </Notice>
+      )}
+      <p className={`reader-status ${readers.length ? '' : 'reader-missing'}`}>
+        {readers.length ? `Reader: ${readers.map((r) => r.name).join(', ')}` : 'No card reader found. Plug one in.'}
+      </p>
+      <Button icon="x" onClick={onCancel}>
+        Cancel
+      </Button>
     </main>
   );
 }

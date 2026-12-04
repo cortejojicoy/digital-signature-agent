@@ -9,6 +9,7 @@
   "main": "dist/main/index.js",
   "scripts": {
     "build:native": "node-gyp rebuild --directory=native",
+    "build:probe": "c++ -std=c++17 -Wall -Wextra -Wno-unused-parameter -Inative/include -Inative/src native/tools/rfid-probe.cc native/src/common/Rfid.cc native/src/common/PcscReader.cc -framework PCSC -o native/build/rfid-probe",
     "rebuild:native": "node scripts/rebuild-native.mjs",
     "build": "node scripts/build.mjs",
     "dev": "npm run build && electron .",

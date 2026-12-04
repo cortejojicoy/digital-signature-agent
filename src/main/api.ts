@@ -9,6 +9,7 @@ import { randomBytes } from 'node:crypto';
 import { canonicalMessage, requestPayloadHash } from './canonical';
 import type { DeviceType } from './device-type';
 import { normalizeOrigin, type OriginPolicy } from './protocol';
+import type { CardTransport, CardType, JobCardRequirement } from './rfid';
 
 export type FetchLike = (input: string, init: RequestInit) => Promise<Response>;
 
@@ -127,6 +128,18 @@ export interface AgentJob {
   login?: { match_code: string; browser: string; ip: string };
   /** Purpose `transfer` only: whose signature moves, and to which computer. */
   transfer?: { name: string; device: string };
+  /**
+   * The job needs the holder's ID card on a reader (rfid-uplb-binding-plan.html).
+   * Every `bind_card` job has it. Older servers omit it.
+   */
+  rfid?: JobCardRequirement | null;
+}
+
+/** The tapped card, sent with a job that needs one. Only the digest identifies it. */
+export interface CardProof {
+  digest: string;
+  transport: CardTransport;
+  card_type: CardType;
 }
 
 export interface OtherDevice {
@@ -230,8 +243,10 @@ export class AgentApi {
     return this.request('POST', `${BASE}/logins/${encodeURIComponent(challengeId)}/claim`, { link_token: linkToken }, creds);
   }
 
-  completeJob(creds: Credentials, jobId: string, proof: string): Promise<{ status: string }> {
-    return this.request('POST', `${BASE}/jobs/${encodeURIComponent(jobId)}/complete`, { proof }, creds);
+  /** `card`: only for a job that needs one; its proof then covers the card digest. */
+  completeJob(creds: Credentials, jobId: string, proof: string, card?: CardProof): Promise<{ status: string }> {
+    const body = card ? { proof, card } : { proof };
+    return this.request('POST', `${BASE}/jobs/${encodeURIComponent(jobId)}/complete`, body, creds);
   }
 
   rejectJob(creds: Credentials, jobId: string, reason: string): Promise<{ status: string }> {

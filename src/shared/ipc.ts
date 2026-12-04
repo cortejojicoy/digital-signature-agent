@@ -35,6 +35,11 @@ export const IPC = {
   chooseAndVerifyPdf: 'agent:choose-and-verify-pdf',
   verifyPdf: 'agent:verify-pdf',
   openVerifiedPdf: 'agent:open-verified-pdf',
+  // ID card readers (rfid-uplb-binding-plan.html)
+  getCardReaders: 'agent:get-card-readers',
+  identifyKeyboardReader: 'agent:identify-keyboard-reader',
+  cancelIdentifyKeyboardReader: 'agent:cancel-identify-keyboard-reader',
+  removeKeyboardReader: 'agent:remove-keyboard-reader',
   // main → renderer events
   statusChanged: 'agent:status-changed',
   pairingProgress: 'agent:pairing-progress',
@@ -232,10 +237,36 @@ export interface JobView {
   certificateName?: string;
   /** Approve with the certificate password instead of Touch ID / Hello (§4). */
   passwordRequired: boolean;
+  /**
+   * The job needs the holder's ID card on a reader after Approve
+   * (rfid-uplb-binding-plan.html). `hint`: the bound card's; absent when binding one.
+   */
+  card?: { label: string; hint?: string; bind: boolean };
 }
+
+export interface CardReaderView {
+  id: string;
+  name: string;
+  transport: 'pcsc' | 'hid_wedge';
+}
+
+/** The readers plugged in now, and the keyboard-type readers the user set up. */
+export interface CardReadersView {
+  readers: CardReaderView[];
+  /** "vid:pid" of each keyboard-type reader set up; plugged in or not. */
+  keyboardReaders: string[];
+  /** Listing failed: why (say, the Smart Card service is off). */
+  error?: string;
+}
+
+export type IdentifyReaderResult =
+  | { ok: true; reader: CardReaderView }
+  | { ok: false; error: string; code: 'timeout' | 'cancelled' | 'failed' | 'too_many' };
 
 export type JobState =
   | { state: 'waiting_for_os_prompt' }
+  /** After Approve: tap the ID card. `error`: why the last tap didn't count. `readers`: plugged in now. */
+  | { state: 'waiting_for_card'; label: string; hint?: string; bind: boolean; error?: string; readers: CardReaderView[] }
   /** Signing with the certificate password. */
   | { state: 'signing' }
   /** The certificate password was wrong (or missing): ask again in the same window. */
@@ -331,6 +362,11 @@ export interface AgentBridge {
   verifyDroppedFile(file: File): Promise<VerifyResult>;
   /** Opens a checked file in the system's PDF viewer. */
   openVerifiedPdf(token: string): Promise<{ ok: boolean; error?: string }>;
+  getCardReaders(): Promise<CardReadersView>;
+  /** Waits up to 30 s for a tap on a keyboard-type reader, then remembers that reader. */
+  identifyKeyboardReader(): Promise<IdentifyReaderResult>;
+  cancelIdentifyKeyboardReader(): Promise<void>;
+  removeKeyboardReader(id: string): Promise<void>;
   onStatusChanged(cb: () => void): () => void;
   onPairingProgress(cb: (p: PairingProgressView) => void): () => void;
   /** `certificate`: the agent is in certificate mode, so pair with the password screen (§3.1). */

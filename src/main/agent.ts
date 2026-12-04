@@ -15,7 +15,7 @@ import {
   type StoredCertificate,
 } from './certificates';
 import { detectDeviceType, isDeviceType, type DeviceType } from './device-type';
-import { JobRunner, type Approval, type ConfirmRequest, type JobOutcome, type RetryReason } from './jobs';
+import { JobRunner, type Approval, type CardPrompt, type ConfirmRequest, type JobOutcome, type RetryReason } from './jobs';
 import type { Algorithm, Capabilities, KeySource, KeyStore } from './keystore';
 import {
   deleteKeys,
@@ -27,6 +27,7 @@ import {
   type PairOptions,
 } from './pairing';
 import { normalizeOrigin, normalizeUserCode, parseLink, type OriginPolicy, type PairLink, type PresenceLink } from './protocol';
+import type { Rfid } from './rfid';
 import { keySourceOf, ownedKeyIds, type PairedServer, type PendingRevoke, type Store } from './store';
 
 export interface AgentOptions extends OriginPolicy {
@@ -46,6 +47,12 @@ export interface AgentOptions extends OriginPolicy {
   onPairLink?(link: PairLink): void;
   onJobOutcome?(outcome: JobOutcome): void;
   onServersChanged?(): void;
+  /** ID card readers (rfid-uplb-binding-plan.html). Without them, jobs that need a card fail clearly. */
+  rfid?: Rfid;
+  /** Keyboard-type card readers the user set up ("vid:pid"). */
+  wedgeDevices?(): string[];
+  onCardPrompt?(jobId: string, prompt: CardPrompt | null): void;
+  cardSignal?(jobId: string): AbortSignal | undefined;
 }
 
 export interface ServerSummary {
@@ -133,6 +140,10 @@ export class Agent {
       signIdentity: (server, message, reason, parentWindow, password) =>
         this.signIdentity(server, message, reason, parentWindow, password),
       onUnauthorized: (server) => void this.forget(server),
+      rfid: options.rfid,
+      wedgeDevices: options.wedgeDevices,
+      onCardPrompt: options.onCardPrompt,
+      cardSignal: options.cardSignal,
     });
   }
 

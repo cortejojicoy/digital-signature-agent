@@ -32,6 +32,7 @@ std::string hexEncode(const Bytes& data);
 
 // Platform-specific (CommonCrypto on macOS, BCrypt on Windows).
 Bytes sha256(const Bytes& data);
+Bytes hmacSha256(const Bytes& key, const Bytes& data);
 
 // sha256_hex(salt_utf8 || uuid_utf8). The raw hardware UUID never leaves the
 // addon (desktop-agent-plan.md §10.4). "" for no UUID or a firmware

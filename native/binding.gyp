@@ -5,7 +5,10 @@
       "sources": [
         "src/addon.cc",
         "src/common/encoding.cc",
-        "src/common/CertKeyFile.cc"
+        "src/common/CertKeyFile.cc",
+        "src/common/Rfid.cc",
+        "src/common/RfidDigest.cc",
+        "src/common/PcscReader.cc"
       ],
       "include_dirs": [
         "include",
@@ -22,7 +25,8 @@
             "src/mac/Pkcs12.mm",
             "src/mac/CertCrypto.mm",
             "src/mac/DeviceInfo.mm",
-            "src/mac/Hash.cc"
+            "src/mac/Hash.cc",
+            "src/mac/HidWedge.mm"
           ],
           "xcode_settings": {
             "CLANG_CXX_LANGUAGE_STANDARD": "c++17",
@@ -43,6 +47,7 @@
               "-framework LocalAuthentication",
               "-framework CryptoKit",
               "-framework IOKit",
+              "-framework PCSC",
               "-framework SystemConfiguration"
             ]
           }
@@ -55,7 +60,8 @@
             "src/win/Pkcs12Import.cpp",
             "src/win/CertCrypto.cpp",
             "src/win/DeviceInfo.cpp",
-            "src/win/Hash.cpp"
+            "src/win/Hash.cpp",
+            "src/win/HidWedge.cpp"
           ],
           "defines": [
             "UNICODE",
@@ -75,7 +81,9 @@
             "crypt32.lib",
             "bcrypt.lib",
             "advapi32.lib",
-            "user32.lib"
+            "user32.lib",
+            "winscard.lib",
+            "hid.lib"
           ]
         }]
       ]

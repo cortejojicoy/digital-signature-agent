@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 
-import type { CertificateView, KeySourceView, ServerView, StatusView as Status, UpdateView } from '../../shared/ipc';
+import type { CardReadersView, CertificateView, KeySourceView, ServerView, StatusView as Status, UpdateView } from '../../shared/ipc';
 import { Icon } from '../icons';
 import { deviceTypeLabel, formatDate, keyStorageLabel, presenceLabel } from '../labels';
 import { Button, Hint, IconButton, Notice, displayOrigin, monogram } from '../ui';
@@ -40,6 +40,7 @@ export function StatusView({ onPair, onChangeStorage, onImport, onVerify }: Prop
       <ComputerCard status={status} onChange={onChangeStorage} onImport={onImport} onChanged={refresh} />
       <AppsCard status={status} onPair={onPair} onChanged={refresh} />
       <VerifyCard onVerify={onVerify} />
+      <CardReaderCard />
       <DeveloperCard status={status} onChanged={refresh} />
     </main>
   );
@@ -419,6 +420,95 @@ function VerifyCard({ onVerify }: { onVerify: () => void }) {
           Verify
         </Button>
       </div>
+    </section>
+  );
+}
+
+// ── ID card reader (rfid-uplb-binding-plan.html) ──
+
+// Smart-card (PC/SC) readers need no set-up. Keyboard-type readers type the
+// card number like a keyboard, so the agent only listens to ones set up here.
+function CardReaderCard() {
+  const [view, setView] = useState<CardReadersView | null>(null);
+  const [identifying, setIdentifying] = useState(false);
+  const [note, setNote] = useState<{ tone: 'error' | 'info'; text: string } | null>(null);
+
+  const refresh = useCallback(() => {
+    void window.agent.getCardReaders().then(setView);
+  }, []);
+
+  useEffect(() => {
+    refresh();
+    const timer = setInterval(refresh, 3000);
+    return () => clearInterval(timer);
+  }, [refresh]);
+
+  if (!view) return null;
+
+  const identify = async () => {
+    setNote(null);
+    setIdentifying(true);
+    const result = await window.agent.identifyKeyboardReader();
+    setIdentifying(false);
+    if (result.ok) setNote({ tone: 'info', text: `${result.reader.name} is set up.` });
+    else if (result.code !== 'cancelled') setNote({ tone: 'error', text: result.error });
+    refresh();
+  };
+  const remove = (id: string) => void window.agent.removeKeyboardReader(id).then(refresh);
+
+  const smartCard = view.readers.filter((r) => r.transport === 'pcsc');
+  const summary = view.error
+    ? view.error
+    : smartCard.length > 0
+      ? smartCard.map((r) => r.name).join(', ')
+      : view.keyboardReaders.length > 0
+        ? 'Keyboard-type reader only'
+        : 'No reader plugged in';
+
+  return (
+    <section className="card compact-card" aria-labelledby="reader-title">
+      <div className="row">
+        <span className="tile tile-xs tile-neutral">
+          <Icon name="idCard" />
+        </span>
+        <span className="grow">
+          <span id="reader-title" className="toggle-title">
+            ID card reader
+          </span>
+          <span className="sub">{summary}</span>
+        </span>
+        {identifying ? (
+          <Button size="sm" icon="x" onClick={() => void window.agent.cancelIdentifyKeyboardReader()}>
+            Cancel
+          </Button>
+        ) : (
+          <Button size="sm" icon="plus" onClick={() => void identify()} title="Set up a reader that types the card number">
+            Keyboard-type
+          </Button>
+        )}
+      </div>
+      {identifying && <Hint>Tap any card on the keyboard-type reader now.</Hint>}
+      {note && (
+        <Notice tone={note.tone} role={note.tone === 'error' ? 'alert' : 'status'}>
+          {note.text}
+        </Notice>
+      )}
+      {view.keyboardReaders.length > 0 && (
+        <ul className="reader-list">
+          {view.keyboardReaders.map((id) => {
+            const plugged = view.readers.find((r) => r.id === id && r.transport === 'hid_wedge');
+            return (
+              <li key={id}>
+                <span className="grow">
+                  <span className="title">{plugged?.name ?? `Keyboard-type reader (${id})`}</span>
+                  <span className="sub">{plugged ? 'Plugged in' : 'Not plugged in'}</span>
+                </span>
+                <IconButton icon="trash" label="Remove this reader" onClick={() => remove(id)} />
+              </li>
+            );
+          })}
+        </ul>
+      )}
     </section>
   );
 }

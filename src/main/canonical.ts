@@ -5,7 +5,7 @@
 //   v1|<purpose>|<nonce_b64url>|<user_id>|<payload_hash_hex>
 import { createHash } from 'node:crypto';
 
-export type Purpose = 'register_agent' | 'rebind_agent' | 'sign_receipt' | 'login' | 'transfer' | 'request';
+export type Purpose = 'register_agent' | 'rebind_agent' | 'sign_receipt' | 'login' | 'transfer' | 'request' | 'bind_card';
 
 const PURPOSE = /^[a-z_]{1,64}$/;
 const NONCE = /^[A-Za-z0-9_-]{1,128}$/;
@@ -38,4 +38,15 @@ export function registrationPayloadHash(identitySpki: Buffer, sessionSpki: Buffe
  */
 export function requestPayloadHash(method: string, path: string, body: string, timestamp: string | number): string {
   return sha256Hex(`${method.toUpperCase()}|${path}|${body}|${timestamp}`);
+}
+
+/**
+ * A job's payload hash with a card digest folded in (rfid-uplb-binding-plan.html,
+ * "Binding flow"). Jobs that need a card sign this instead of the job's own
+ * payload_hash; jobs that don't keep the v1 message exactly as before.
+ */
+export function boundPayloadHash(payloadHash: string, cardDigest: string): string {
+  if (!HASH.test(payloadHash)) throw new CanonicalError('payload_hash must be 64 lowercase hex characters');
+  if (!HASH.test(cardDigest)) throw new CanonicalError('card digest must be 64 lowercase hex characters');
+  return sha256Hex(`rfid-v1|${payloadHash}|${cardDigest}`);
 }

@@ -42,6 +42,13 @@
       "user_id": "01HZX3Y8K2M4N6P8Q0R2S4T6V8",
       "payload_hash": "f80c24206ea92664aee113fd218099c697d9fcf4d51dda7951f863b3abf45e1c",
       "message": "v1|transfer|dHJhbnNmZXItbm9uY2UtMDEyMzQ1Njc4OWFiY2RlZjA|01HZX3Y8K2M4N6P8Q0R2S4T6V8|f80c24206ea92664aee113fd218099c697d9fcf4d51dda7951f863b3abf45e1c"
+    },
+    {
+      "purpose": "bind_card",
+      "nonce": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+      "user_id": "42",
+      "payload_hash": "3b2132649c5e416e8e5cb1aad3dfb32b5406936485397aad4ddb53d6b26c0e88",
+      "message": "v1|bind_card|AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8|42|3b2132649c5e416e8e5cb1aad3dfb32b5406936485397aad4ddb53d6b26c0e88"
     }
   ],
   "requests": [
@@ -126,6 +133,20 @@
       "user_id": "",
       "payload_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
       "why": "user_id must not be empty"
+    }
+  ],
+  "rfid": [
+    {
+      "description": "ID card binding (rfid-uplb-binding-plan.html). card_digest = HMAC-SHA256(salt, 'kukux-rfid-v1|' || uid); bound_payload_hash = sha256_hex('rfid-v1|' + payload_hash + '|' + card_digest); digest_hmac = HMAC-SHA256(pepper, card_digest hex) is what the server stores.",
+      "salt_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "salt_b64url": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+      "uid_hex": "04a22b5a1c3d80",
+      "card_digest": "63f256422739a0238dca8d496b4cf6c1d3fef52cc2b972c14c7467dd281c7171",
+      "hint": "63F2",
+      "payload_hash": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+      "bound_payload_hash": "3b2132649c5e416e8e5cb1aad3dfb32b5406936485397aad4ddb53d6b26c0e88",
+      "pepper": "test-pepper",
+      "digest_hmac": "02e0a71430c526cbbf5847a7e5c7525cdcc7e900a30ecb9666b5cafe8df0b6a3"
     }
   ]
 }
