@@ -77,12 +77,14 @@ export interface JobDeps {
   onUnauthorized?(server: PairedServer): void;
   /** Card readers. Without them, a job that needs a card fails with a clear message. */
   rfid?: Rfid;
-  /** Keyboard-type readers the user set up ("vid:pid"). */
-  wedgeDevices?(): string[];
+  /** Keyboard-type readers to listen to ("vid:pid"): set up, or found plugged in. */
+  wedgeDevices?(): string[] | Promise<string[]>;
   /** Shows "Tap your card", again with an error after a tap that didn't count; null once the card is read. */
   onCardPrompt?(jobId: string, prompt: CardPrompt | null): void;
   /** Aborted when the user declines or closes the window while the card is awaited. */
   cardSignal?(jobId: string): AbortSignal | undefined;
+  /** A fresh signal per wait, aborted when the readers change: the wait starts again with them. */
+  cardRestartSignal?(jobId: string): AbortSignal | undefined;
 }
 
 // `login` is not here: it only arrives through a login link (validateLogin).
@@ -243,14 +245,17 @@ export class JobRunner {
           const tap = await rfid.tapCard({
             salt: Buffer.from(need.salt, 'base64url'),
             timeoutMs,
-            wedgeDevices: this.deps.wedgeDevices?.() ?? [],
+            wedgeDevices: (await this.deps.wedgeDevices?.()) ?? [],
             expectHint: need.hint ?? undefined,
             transports: need.transports,
             signal,
+            restart: this.deps.cardRestartSignal?.(job.uuid),
           });
           this.deps.onCardPrompt?.(job.uuid, null);
           return tap;
         } catch (err) {
+          // A reader plugged in, or its permission allowed: wait again, with it.
+          if (isRfidError(err, 'E_RESTART')) continue;
           if (!isRfidError(err, 'E_WRONG_CARD', 'E_RANDOM_UID', 'E_TRANSPORT', 'E_READER')) throw err;
           last = { error: err.message, code: err.code };
           if (err.code === 'E_READER') await new Promise((resolve) => setTimeout(resolve, READER_RETRY_MS));
