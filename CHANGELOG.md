@@ -8,6 +8,11 @@ When tagging a release, rename `Unreleased` to the version, e.g.
 
 ## Unreleased
 
+- ID cards: an app can bind your signature to your ID card, such as your UPLB ID. After you approve, tap the card on a USB card reader, then approve with Touch ID or Windows Hello
+- The card's number stays on this computer. Apps receive only a code derived from it, signed together with the document
+- A card left on the reader doesn't count: the agent waits for a new tap. Tapping the wrong card says so, and you can tap again
+- Smart-card readers (PC/SC) work without set-up. Readers that type the card number like a keyboard can be set up under **ID card reader**
+
 - Verify a PDF: open a signed PDF with Kukux Sign Agent (Open With), drop it on the window, or choose it. The agent checks the file's signature on this computer and asks your paired apps whether it's a copy they issued, and shows who has signed
 - Only the file's fingerprint goes to your paired apps; the file itself stays on this computer
 - With a software certificate, **Open in Kukux Sign Agent** pairs without an address or code: check the app and enter your certificate's password
