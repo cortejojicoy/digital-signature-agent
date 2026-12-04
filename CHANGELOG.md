@@ -16,6 +16,7 @@ When tagging a release, rename `Unreleased` to the version, e.g.
 - Keyboard-type card readers such as the common "IC Reader" work as soon as they're plugged in, with no set-up. **Card reader** lists them as found automatically
 - On a Mac, the agent asks for the Input Monitoring permission these readers need when you first use one: allow it in the macOS prompt, or with **Open Settings** in the card prompt, and the wait for your card carries on by itself
 - A reader plugged in while the agent waits for your card is used at once, without approving again
+- Fixed: on a Mac, Input Monitoring could stay off for the agent after an update even with its switch on in System Settings (the switch belonged to the previous copy). **Allow** now clears that and asks again for this copy, and **Restart agent** applies the switch
 
 - ID cards: an app can bind your signature to your ID card, such as your UPLB ID. After you approve, tap the card on a USB card reader, then approve with Touch ID or Windows Hello
 - The card's number stays on this computer. Apps receive only a code derived from it, signed together with the document
