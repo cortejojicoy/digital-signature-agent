@@ -31,6 +31,7 @@ const SCENARIOS = [
   { name: 'status-about', click: '.version-line .link-btn', root: '.dialog' },
   { name: 'storage-first' },
   { name: 'card-reader', click: '.tool-btn:nth-child(2)' },
+  { name: 'card-reader-permission', click: ['.tool-btn:nth-child(2)', '.page-fill > .btn:last-of-type'], visible: '.notice' },
   { name: 'verify-landing', click: '.tool-btn:nth-child(1)' },
   { name: 'verify-report' },
   { name: 'pair', hash: '/pair' },
@@ -93,11 +94,11 @@ async function run(scenario) {
     url.hash = scenario.hash ?? '';
     await win.loadURL(url.href);
     await sleep(500);
-    if (scenario.click) {
+    for (const selector of [scenario.click ?? []].flat()) {
       const clicked = await win.webContents.executeJavaScript(
-        `(() => { const el = document.querySelector(${JSON.stringify(scenario.click)}); if (!el) return false; el.click(); return true; })()`,
+        `(() => { const el = document.querySelector(${JSON.stringify(selector)}); if (!el) return false; el.click(); return true; })()`,
       );
-      if (!clicked) return { name: scenario.name, error: `nothing to click at ${scenario.click}` };
+      if (!clicked) return { name: scenario.name, error: `nothing to click at ${selector}` };
       await sleep(500);
     }
     const result = await win.webContents.executeJavaScript(`(${measure.toString()})(${JSON.stringify(scenario.root ?? '.page')}, ${JSON.stringify(scenario.visible ?? null)})`);
