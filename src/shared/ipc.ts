@@ -42,6 +42,7 @@ export const IPC = {
   removeKeyboardReader: 'agent:remove-keyboard-reader',
   getInputMonitoring: 'agent:get-input-monitoring',
   allowInputMonitoring: 'agent:allow-input-monitoring',
+  restartAgent: 'agent:restart',
   // main → renderer events
   statusChanged: 'agent:status-changed',
   pairingProgress: 'agent:pairing-progress',
@@ -399,6 +400,8 @@ export interface AgentBridge {
    * for the answer: poll getInputMonitoring().
    */
   allowInputMonitoring(): Promise<InputMonitoringView>;
+  /** Quits and reopens the agent: macOS applies a newly allowed Input Monitoring at start. */
+  restartAgent(): Promise<void>;
   onStatusChanged(cb: () => void): () => void;
   onPairingProgress(cb: (p: PairingProgressView) => void): () => void;
   /** `certificate`: the agent is in certificate mode, so pair with the password screen (§3.1). */

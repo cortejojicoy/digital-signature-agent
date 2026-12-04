@@ -315,21 +315,7 @@ function CardPromptView({
         <p className="result-sub">{sub}</p>
       </div>
       {state.permission ? (
-        // A keyboard-type reader is plugged in but macOS won't let the agent read it yet.
-        // Allowing it restarts the wait by itself.
-        <Notice
-          tone="warning"
-          role="alert"
-          actions={
-            <Button size="sm" variant="primary" icon="external" onClick={() => void window.agent.allowInputMonitoring()}>
-              {state.permission.firstTime ? 'Allow' : 'Open Settings'}
-            </Button>
-          }
-        >
-          <strong>Allow the card reader.</strong>{' '}
-          {state.permission.firstTime ? 'macOS is asking: choose Open System Settings, then turn on ' : 'In Input Monitoring, turn on '}
-          <strong>{state.permission.appName}</strong>. Then tap your card.
-        </Notice>
+        <AllowCardReader permission={state.permission} />
       ) : (
         state.error && (
           <Notice tone="error" role="alert">
@@ -347,6 +333,57 @@ function CardPromptView({
         Cancel
       </Button>
     </main>
+  );
+}
+
+/**
+ * A keyboard-type reader is plugged in but macOS won't let the agent read it
+ * yet. Allowed while the agent runs, the wait restarts by itself; if macOS only
+ * applies it at start, Restart agent does that (the request starts again in the browser).
+ */
+function AllowCardReader({ permission }: { permission: { appName: string; firstTime: boolean } }) {
+  const [asked, setAsked] = useState(false);
+  return (
+    <Notice
+      tone="warning"
+      role="alert"
+      actions={
+        asked ? (
+          <>
+            <Button size="sm" variant="primary" icon="refresh" onClick={() => void window.agent.restartAgent()}>
+              Restart agent
+            </Button>
+            <Button size="sm" icon="external" onClick={() => void window.agent.allowInputMonitoring()}>
+              Open Settings again
+            </Button>
+          </>
+        ) : (
+          <Button
+            size="sm"
+            variant="primary"
+            icon="external"
+            onClick={() => {
+              setAsked(true);
+              void window.agent.allowInputMonitoring();
+            }}
+          >
+            {permission.firstTime ? 'Allow' : 'Open Settings'}
+          </Button>
+        )
+      }
+    >
+      <strong>Allow the card reader.</strong>{' '}
+      {asked ? (
+        <>
+          Turn on <strong>{permission.appName}</strong> under Input Monitoring, then tap your card. Still not read? Restart the agent and
+          sign again from your browser.
+        </>
+      ) : (
+        <>
+          In Input Monitoring, turn on <strong>{permission.appName}</strong>. Then tap your card.
+        </>
+      )}
+    </Notice>
   );
 }
 

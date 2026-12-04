@@ -32,6 +32,8 @@ const SCENARIOS = [
   { name: 'storage-first' },
   { name: 'card-reader', click: '.tool-btn:nth-child(2)' },
   { name: 'card-reader-permission', click: '.tool-btn:nth-child(2)', visible: '.notice' },
+  { name: 'card-reader-restart', scenarioAs: 'card-reader-permission', click: ['.tool-btn:nth-child(2)', '.notice .btn-primary'], visible: '.notice' },
+  { name: 'confirm-card-restart', scenarioAs: 'confirm-card', hash: `/confirm/${JOB_ID}`, click: '.notice .btn-primary', visible: '.notice' },
   { name: 'verify-landing', click: '.tool-btn:nth-child(1)' },
   { name: 'verify-report' },
   { name: 'pair', hash: '/pair' },
@@ -90,7 +92,7 @@ async function run(scenario) {
   });
   try {
     const url = pathToFileURL(INDEX);
-    url.search = `?s=${scenario.name}`;
+    url.search = `?s=${scenario.scenarioAs ?? scenario.name}`;
     url.hash = scenario.hash ?? '';
     await win.loadURL(url.href);
     await sleep(500);

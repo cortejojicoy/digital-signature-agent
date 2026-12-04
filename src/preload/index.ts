@@ -66,6 +66,7 @@ const bridge: AgentBridge = {
   removeKeyboardReader: (id) => ipcRenderer.invoke(IPC.removeKeyboardReader, String(id)),
   getInputMonitoring: () => ipcRenderer.invoke(IPC.getInputMonitoring),
   allowInputMonitoring: () => ipcRenderer.invoke(IPC.allowInputMonitoring),
+  restartAgent: () => ipcRenderer.invoke(IPC.restartAgent),
   onStatusChanged: (cb) => subscribe(IPC.statusChanged, cb),
   onPairingProgress: (cb) => subscribe(IPC.pairingProgress, cb),
   onPairPrefill: (cb) => subscribe(IPC.pairPrefill, cb),

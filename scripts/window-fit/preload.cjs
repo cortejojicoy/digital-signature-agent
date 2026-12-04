@@ -223,6 +223,7 @@ window.agent = {
   cancelIdentifyKeyboardReader: resolved(undefined),
   removeKeyboardReader: resolved(undefined),
   getInputMonitoring: () => Promise.resolve({ state: scenario === 'card-reader-permission' ? 'denied' : 'granted', appName: 'Kukux Sign Agent' }),
+  restartAgent: resolved(undefined),
   allowInputMonitoring: () => Promise.resolve({ state: scenario === 'card-reader-permission' ? 'denied' : 'granted', appName: 'Kukux Sign Agent' }),
   onStatusChanged: on('statusChanged'),
   onPairingProgress: on('pairingProgress'),
