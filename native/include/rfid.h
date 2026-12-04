@@ -94,6 +94,11 @@ std::unique_ptr<ReaderBackend> makeHidWedgeBackend(const std::vector<std::string
 // opens no device (no Input Monitoring prompt on macOS).
 std::vector<Reader> listHidReaders(const std::vector<std::string>& allowed);
 
+// Every USB keyboard-class device plugged in now, card reader or not.
+// Enumerates only (no Input Monitoring prompt on macOS); the agent picks the
+// ones that look like card readers (src/main/rfid.ts looksLikeCardReader).
+std::vector<Reader> listHidKeyboards();
+
 // Set-up for a keyboard-type reader: listens to every keyboard, without
 // taking any of them over, for a burst of at least 8 card characters and
 // Enter typed faster than a person can. Returns that device, or nullopt on

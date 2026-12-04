@@ -291,7 +291,14 @@ function CardPromptView({
   subject,
   onCancel,
 }: {
-  state: { label: string; hint?: string; bind: boolean; error?: string; readers: CardReaderView[] };
+  state: {
+    label: string;
+    hint?: string;
+    bind: boolean;
+    error?: string;
+    readers: CardReaderView[];
+    permission?: { appName: string; firstTime: boolean };
+  };
   subject: string;
   onCancel: () => void;
 }) {
@@ -307,10 +314,28 @@ function CardPromptView({
         <h1 className="result-title">{title}</h1>
         <p className="result-sub">{sub}</p>
       </div>
-      {state.error && (
-        <Notice tone="error" role="alert">
-          {state.error}
+      {state.permission ? (
+        // A keyboard-type reader is plugged in but macOS won't let the agent read it yet.
+        // Allowing it restarts the wait by itself.
+        <Notice
+          tone="warning"
+          role="alert"
+          actions={
+            <Button size="sm" variant="primary" icon="external" onClick={() => void window.agent.allowInputMonitoring()}>
+              {state.permission.firstTime ? 'Allow' : 'Open Settings'}
+            </Button>
+          }
+        >
+          <strong>Allow the card reader.</strong>{' '}
+          {state.permission.firstTime ? 'macOS is asking: choose Open System Settings, then turn on ' : 'In Input Monitoring, turn on '}
+          <strong>{state.permission.appName}</strong>. Then tap your card.
         </Notice>
+      ) : (
+        state.error && (
+          <Notice tone="error" role="alert">
+            {state.error}
+          </Notice>
+        )
       )}
       <p
         className={`reader-status line-clamp-2 ${readers.length ? '' : 'reader-missing'}`}

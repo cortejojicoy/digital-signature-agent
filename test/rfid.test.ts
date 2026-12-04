@@ -1,9 +1,9 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import type { AgentJob } from '../src/main/api';
 import { validateJob } from '../src/main/jobs';
 import type { JobLink } from '../src/main/protocol';
-import { cardLabel, cardRequirementProblem, createRfid, NO_RFID } from '../src/main/rfid';
+import { cardLabel, cardRequirementProblem, createRfid, isRfidError, looksLikeCardReader, NO_RFID } from '../src/main/rfid';
 import { cleanWedgeDevices } from '../src/main/settings';
 import type { PairedServer } from '../src/main/store';
 import { cardDigest, FakeRfidAddon } from './support/fake-rfid';
@@ -148,6 +148,41 @@ describe('Input Monitoring (macOS permission for keyboard-type readers)', () => 
     expect(rfid.inputMonitoring()).toBe('not_needed');
     expect(await rfid.requestInputMonitoring()).toBe('not_needed');
     expect(NO_RFID.inputMonitoring()).toBe('not_needed');
+  });
+});
+
+describe('keyboard-type readers found without set-up', () => {
+  it('recognises card readers by id or name, and not keyboards, mice or SD-card keyboards', () => {
+    expect(looksLikeCardReader({ id: 'ffff:0035', name: 'IC Reader' })).toBe(true);
+    expect(looksLikeCardReader({ id: 'FFFF:0035', name: '' })).toBe(true);
+    expect(looksLikeCardReader({ id: '1234:5678', name: 'Sycreader RFID Technology Co., Ltd SYC ID&IC USB Reader' })).toBe(true);
+    expect(looksLikeCardReader({ id: '1234:5678', name: 'USB NFC Reader' })).toBe(true);
+    expect(looksLikeCardReader({ id: '1d57:fa60', name: '2.4G Wireless Device' })).toBe(false);
+    expect(looksLikeCardReader({ id: '1d57:fa55', name: 'X11 Mouse' })).toBe(false);
+    expect(looksLikeCardReader({ id: '04d9:0006', name: 'USB Keyboard with Card Reader' })).toBe(false);
+  });
+
+  it('detectKeyboardReaders keeps only the card readers among the USB keyboards', async () => {
+    const addon = Object.assign(new FakeRfidAddon(), {
+      rfidListKeyboards: async () => [
+        { id: '1d57:fa60', name: '2.4G Wireless Device', transport: 'hid_wedge' as const },
+        { id: 'ffff:0035', name: 'IC Reader', transport: 'hid_wedge' as const },
+      ],
+    });
+    expect(await createRfid(addon).detectKeyboardReaders()).toEqual([{ id: 'ffff:0035', name: 'IC Reader', transport: 'hid_wedge' }]);
+    // An addon from before detection finds none.
+    expect(await createRfid(new FakeRfidAddon()).detectKeyboardReaders()).toEqual([]);
+  });
+
+  it('a restart ends the wait with E_RESTART, not a timeout or a cancel', async () => {
+    const reader = new FakeRfidAddon(['wait']);
+    const restart = new AbortController();
+    const tap = createRfid(reader).tapCard({ salt: SALT, timeoutMs: 60_000, restart: restart.signal });
+    await vi.waitFor(() => expect(reader.waits).toHaveLength(1));
+    restart.abort();
+    const err = await tap.catch((e: unknown) => e);
+    expect(isRfidError(err, 'E_RESTART')).toBe(true);
+    expect(reader.cancels).toBe(1);
   });
 });
 

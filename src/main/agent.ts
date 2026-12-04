@@ -49,10 +49,11 @@ export interface AgentOptions extends OriginPolicy {
   onServersChanged?(): void;
   /** ID card readers (rfid-uplb-binding-plan.html). Without them, jobs that need a card fail clearly. */
   rfid?: Rfid;
-  /** Keyboard-type card readers the user set up ("vid:pid"). */
-  wedgeDevices?(): string[];
+  /** Keyboard-type card readers to listen to ("vid:pid"): set up, or found plugged in. */
+  wedgeDevices?(): string[] | Promise<string[]>;
   onCardPrompt?(jobId: string, prompt: CardPrompt | null): void;
   cardSignal?(jobId: string): AbortSignal | undefined;
+  cardRestartSignal?(jobId: string): AbortSignal | undefined;
 }
 
 export interface ServerSummary {
@@ -144,6 +145,7 @@ export class Agent {
       wedgeDevices: options.wedgeDevices,
       onCardPrompt: options.onCardPrompt,
       cardSignal: options.cardSignal,
+      cardRestartSignal: options.cardRestartSignal,
     });
   }
 

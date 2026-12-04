@@ -137,8 +137,20 @@ function main(): void {
     /** What the window shows once Approve (and the card, if any) is done. */
     afterApprove?: JobState;
     /** Waiting for the ID card (rfid-uplb-binding-plan.html): Decline or close aborts. */
-    card?: { prompt: CardPrompt; readers: CardReaderView[]; timer?: ReturnType<typeof setInterval> };
+    card?: {
+      prompt: CardPrompt;
+      readers: CardReaderView[];
+      timer?: ReturnType<typeof setInterval>;
+      /** Keyboard-type readers plugged in and macOS's answer, as last seen: a change restarts the wait. */
+      watched?: string;
+      /** The macOS permission prompt was shown for this wait. */
+      asked?: boolean;
+      /** Set while a keyboard-type reader is plugged in and macOS doesn't allow reading it yet. */
+      permission?: { appName: string; firstTime: boolean };
+    };
     cardAbort?: AbortController;
+    /** Aborted when the readers change mid-wait, so the wait starts again with them. */
+    cardRestart?: AbortController;
     /** The card was read; a certificate password retry doesn't ask for it again. */
     cardRead?: boolean;
   }
@@ -224,8 +236,14 @@ function main(): void {
       confirm: openConfirm,
       parentWindow: () => activeConfirm?.window.getNativeWindowHandle(),
       rfid,
-      wedgeDevices: () => settings?.get().wedgeDevices ?? [],
+      wedgeDevices: async () => (await keyboardReaders()).ids,
       onCardPrompt: showCardPrompt,
+      cardRestartSignal: (jobId) => {
+        const pending = confirms.get(jobId);
+        if (!pending) return undefined;
+        pending.cardRestart = new AbortController();
+        return pending.cardRestart.signal;
+      },
       cardSignal: (jobId) => {
         const pending = confirms.get(jobId);
         if (!pending) return undefined;
@@ -390,6 +408,17 @@ function main(): void {
   }
 
   /**
+   * The keyboard-type readers to listen to: the ones set up, and the ones
+   * plugged in now that are card readers by their id or name
+   * (looksLikeCardReader), which need no set-up. At most 8, the addon's limit.
+   */
+  async function keyboardReaders(): Promise<{ configured: string[]; detected: CardReaderView[]; ids: string[] }> {
+    const configured = settings?.get().wedgeDevices ?? [];
+    const detected = (await rfid.detectKeyboardReaders()).filter((r) => !configured.includes(r.id));
+    return { configured, detected, ids: [...configured, ...detected.map((r) => r.id)].slice(0, 8) };
+  }
+
+  /**
    * The job runner waits for the ID card: show it in the job's window, with
    * the readers plugged in (re-read every 1.5 s). null: the card was read.
    */
@@ -407,13 +436,29 @@ function main(): void {
       const card = pending.card;
       if (!card) return;
       const { label, hint, bind, error } = card.prompt;
-      sendJobState(jobId, { state: 'waiting_for_card', label, hint, bind, error, readers: card.readers });
+      sendJobState(jobId, { state: 'waiting_for_card', label, hint, bind, error, readers: card.readers, permission: card.permission });
     };
+    // Plug and play: a keyboard-type reader plugged in mid-wait, or macOS's
+    // permission allowed, restarts the wait so it listens to that reader too.
     const refreshReaders = async () => {
-      const readers = await rfid.listReaders(settings?.get().wedgeDevices ?? []).catch(() => [] as CardReaderView[]);
-      if (!pending.card) return;
-      if (JSON.stringify(readers) !== JSON.stringify(pending.card.readers)) {
-        pending.card.readers = readers;
+      const keyboard = await keyboardReaders();
+      const readers = await rfid.listReaders(keyboard.ids).catch(() => [] as CardReaderView[]);
+      const card = pending.card;
+      if (!card) return;
+      const pluggedKeyboard = readers.filter((r) => r.transport === 'hid_wedge').map((r) => r.id);
+      let access = pluggedKeyboard.length > 0 ? rfid.inputMonitoring() : 'not_needed';
+      // The macOS prompt, once per wait, the moment a keyboard-type reader needs it.
+      if (access === 'unknown' && !card.asked) {
+        card.asked = true;
+        access = await rfid.requestInputMonitoring();
+      }
+      const permission = access === 'denied' || access === 'unknown' ? { appName: permissionAppName(), firstTime: access === 'unknown' } : undefined;
+      const watched = JSON.stringify({ pluggedKeyboard, access });
+      if (card.watched !== undefined && card.watched !== watched) pending.cardRestart?.abort();
+      card.watched = watched;
+      if (JSON.stringify([readers, permission]) !== JSON.stringify([card.readers, card.permission])) {
+        card.readers = readers;
+        card.permission = permission;
         send();
       }
     };
@@ -872,11 +917,15 @@ function main(): void {
     // ── ID card readers (rfid-uplb-binding-plan.html) ──
 
     handle(IPC.getCardReaders, async (): Promise<CardReadersView> => {
-      const keyboardReaders = settings!.get().wedgeDevices;
+      const keyboard = await keyboardReaders();
+      const detected = keyboard.detected.map((r) => r.id);
+      // Reading a keyboard-type reader needs macOS's permission; say so while one is plugged in.
+      const access = keyboard.configured.length + detected.length > 0 ? rfid.inputMonitoring() : 'not_needed';
+      const permission = access === 'denied' || access === 'unknown' ? { appName: permissionAppName(), firstTime: access === 'unknown' } : undefined;
       try {
-        return { readers: await rfid.listReaders(keyboardReaders), keyboardReaders };
+        return { readers: await rfid.listReaders(keyboard.ids), keyboardReaders: keyboard.configured, detected, permission };
       } catch (err) {
-        return { readers: [], keyboardReaders, error: err instanceof Error ? err.message : String(err) };
+        return { readers: [], keyboardReaders: keyboard.configured, detected, permission, error: err instanceof Error ? err.message : String(err) };
       }
     });
     handle(IPC.identifyKeyboardReader, async (): Promise<IdentifyReaderResult> => {

@@ -41,7 +41,9 @@ export type RfidErrorCode =
   /** A reader problem: lifted too soon, another app holds it, no permission. */
   | 'E_READER'
   /** This build has no card reader support. */
-  | 'E_UNSUPPORTED';
+  | 'E_UNSUPPORTED'
+  /** The readers or their permission changed mid-wait: wait again with the new set. */
+  | 'E_RESTART';
 
 export class RfidError extends Error {
   constructor(
@@ -68,6 +70,8 @@ export interface RfidAddon {
   rfidIdentifyHidReader(o?: { timeoutMs?: number }): Promise<CardReader | null>;
   /** Absent in addons built before the permission flow. */
   rfidInputMonitoring?(): InputMonitoring;
+  /** Every USB keyboard-class device plugged in. Absent in older addons. */
+  rfidListKeyboards?(): Promise<CardReader[]>;
   rfidRequestInputMonitoring?(): Promise<InputMonitoring>;
 }
 
@@ -82,6 +86,8 @@ export interface TapOptions {
   /** The reader kinds the server accepts for this job. Absent: any. */
   transports?: readonly CardTransport[];
   signal?: AbortSignal;
+  /** Aborted when the readers change (a reader plugged in, permission allowed): E_RESTART. */
+  restart?: AbortSignal;
 }
 
 export interface Rfid {
@@ -90,6 +96,8 @@ export interface Rfid {
   tapCard(o: TapOptions): Promise<CardTap>;
   /** Set-up of a keyboard-type reader: resolves the device that types a card number, or null. */
   identifyKeyboardReader(o?: { timeoutMs?: number; signal?: AbortSignal }): Promise<CardReader | null>;
+  /** Keyboard-type card readers plugged in that need no set-up (looksLikeCardReader). */
+  detectKeyboardReaders(): Promise<CardReader[]>;
   /** Whether keyboard-type readers may be read now. */
   inputMonitoring(): InputMonitoring;
   /** Shows the system prompt while the answer is unknown. Doesn't wait for the user. */
@@ -125,9 +133,20 @@ export function createRfid(addon: RfidAddon): Rfid {
 
     tapCard(o) {
       return withAbort(o.signal, async () => {
-        const tap = await addon.rfidWaitForTap({ salt: o.salt, timeoutMs: o.timeoutMs ?? 60_000, wedgeDevices: o.wedgeDevices ?? [] });
+        const restarted = () => new RfidError('The card readers changed.', 'E_RESTART');
+        if (o.restart?.aborted) throw restarted();
+        const onRestart = () => addon.rfidCancel();
+        o.restart?.addEventListener('abort', onRestart, { once: true });
+        let tap: Awaited<ReturnType<RfidAddon['rfidWaitForTap']>>;
+        try {
+          tap = await addon.rfidWaitForTap({ salt: o.salt, timeoutMs: o.timeoutMs ?? 60_000, wedgeDevices: o.wedgeDevices ?? [] });
+        } finally {
+          o.restart?.removeEventListener('abort', onRestart);
+        }
         if (tap === null) {
-          throw o.signal?.aborted ? new RfidError('Cancelled.', 'E_CANCELLED') : new RfidError('No card was tapped in time.', 'E_TIMEOUT');
+          if (o.signal?.aborted) throw new RfidError('Cancelled.', 'E_CANCELLED');
+          if (o.restart?.aborted) throw restarted();
+          throw new RfidError('No card was tapped in time.', 'E_TIMEOUT');
         }
         if (!DIGEST.test(tap.digest) || !HINT.test(tap.hint)) throw new RfidError('The card reader returned an invalid result.', 'E_READER');
         if (tap.randomUid) {
@@ -153,6 +172,11 @@ export function createRfid(addon: RfidAddon): Rfid {
       return withAbort(o.signal, () => addon.rfidIdentifyHidReader({ timeoutMs: o.timeoutMs ?? 30_000 }));
     },
 
+    async detectKeyboardReaders() {
+      const keyboards = await addon.rfidListKeyboards?.().catch(() => [] as CardReader[]);
+      return (keyboards ?? []).filter(looksLikeCardReader);
+    },
+
     inputMonitoring() {
       // An older addon asks inside the set-up itself, as before.
       return addon.rfidInputMonitoring?.() ?? 'not_needed';
@@ -173,9 +197,34 @@ export const NO_RFID: Rfid = {
   identifyKeyboardReader: async () => {
     throw new RfidError('This version of the agent can’t read ID cards.', 'E_UNSUPPORTED');
   },
+  detectKeyboardReaders: async () => [],
   inputMonitoring: () => 'not_needed',
   requestInputMonitoring: async () => 'not_needed',
 };
+
+/**
+ * Keyboard-type card readers by USB id, for those whose name says nothing.
+ * Each is a reader that types the card number; none is an ordinary keyboard.
+ */
+export const KNOWN_KEYBOARD_READERS: ReadonlySet<string> = new Set([
+  'ffff:0035', // "IC Reader" / "RFID Reader": the common 13.56 MHz (MIFARE) reader, Sycreader and others
+  '08ff:0009', // the common 125 kHz (EM4100) "USB Reader"
+  '0c27:3bfa', // RF IDeas pcProx
+  '0c27:3bf5', // RF IDeas pcProx Plus
+]);
+
+// Names card readers give themselves. Not "card reader" on its own: keyboards
+// with an SD card slot call themselves that.
+const READER_NAME = /\b(rfid|nfc|ic reader|id reader|ic card|id card|id&ic|em ?4100|mifare|pcprox|125 ?khz|13\.56)\b/i;
+
+/**
+ * A keyboard-class USB device that is a card reader, so it works without
+ * set-up. Plugging it in is the consent: the agent only listens to it while a
+ * signature waits for a card tap, and only for card-number bursts.
+ */
+export function looksLikeCardReader(device: Pick<CardReader, 'id' | 'name'>): boolean {
+  return KNOWN_KEYBOARD_READERS.has(device.id.toLowerCase()) || READER_NAME.test(device.name);
+}
 
 function toRfidError(err: unknown): RfidError {
   if (err instanceof RfidError) return err;

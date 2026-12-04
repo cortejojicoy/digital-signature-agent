@@ -27,6 +27,7 @@ export function useCardReaders(): CardReadersView | null {
 /** "1 connected", "No reader", or why listing failed: the Tools row's line. */
 export function cardReaderSummary(view: CardReadersView): string {
   if (view.error) return view.error;
+  if (view.permission) return 'Needs your permission';
   const plugged = view.readers.length;
   if (plugged > 0) return `${plugged} connected`;
   return view.keyboardReaders.length > 0 ? 'Not plugged in' : 'No reader';
@@ -141,6 +142,28 @@ export function CardReaderSettingsView({ onBack }: { onBack: () => void }) {
         )}
 
         <h2 className="card-label divider-top">Keyboard-type readers</h2>
+        {view && view.detected.length > 0 && (
+          // Card readers by their id or name: they work as soon as they're plugged in.
+          <ul className="reader-list">
+            {view.detected.map((id) => (
+              <li key={id}>
+                <span className="tile tile-xs tile-neutral">
+                  <Icon name="idCard" />
+                </span>
+                <span className="grow">
+                  <span className="title">{view.readers.find((r) => r.id === id)?.name ?? `Keyboard-type reader (${id})`}</span>
+                  <span className="sub">{view.permission ? 'Plugged in · needs your permission' : 'Plugged in · ready, no set-up needed'}</span>
+                </span>
+              </li>
+            ))}
+          </ul>
+        )}
+        {view?.permission && phase === 'idle' && (
+          <AllowInputMonitoring
+            permission={{ state: view.permission.firstTime ? 'unknown' : 'denied', appName: view.permission.appName }}
+            onAllow={() => void window.agent.allowInputMonitoring().then(refresh)}
+          />
+        )}
         {view && view.keyboardReaders.length > 0 && (
           <ul className="reader-list">
             {view.keyboardReaders.map((id) => {
@@ -157,7 +180,9 @@ export function CardReaderSettingsView({ onBack }: { onBack: () => void }) {
             })}
           </ul>
         )}
-        {phase === 'permission' && permission && <AllowInputMonitoring permission={permission} onCancel={() => setPhase('idle')} />}
+        {phase === 'permission' && permission && (
+          <AllowInputMonitoring permission={permission} onAllow={() => void window.agent.allowInputMonitoring()} onCancel={() => setPhase('idle')} />
+        )}
         {phase === 'identifying' && (
           <>
             <Hint>{justAllowed ? 'Allowed. ' : ''}Tap any card on the keyboard-type reader now.</Hint>
@@ -168,7 +193,11 @@ export function CardReaderSettingsView({ onBack }: { onBack: () => void }) {
         )}
         {phase === 'idle' && (
           <>
-            <p className="sub">A reader that types the card number like a keyboard. Set it up so the agent knows it.</p>
+            <p className="sub">
+              {view && view.detected.length > 0
+                ? 'Another reader that types the card number? Set it up by tapping a card on it.'
+                : 'A reader that types the card number like a keyboard. Most are found as soon as they’re plugged in; if yours isn’t, set it up.'}
+            </p>
             <Button icon="plus" onClick={() => void setUp()}>
               Set up keyboard-type reader
             </Button>
@@ -189,7 +218,15 @@ export function CardReaderSettingsView({ onBack }: { onBack: () => void }) {
  * reader. The first time the system prompt is up; after that System Settings
  * opens at the list. Either way the set-up carries on by itself once allowed.
  */
-function AllowInputMonitoring({ permission, onCancel }: { permission: InputMonitoringView; onCancel: () => void }) {
+function AllowInputMonitoring({
+  permission,
+  onAllow,
+  onCancel,
+}: {
+  permission: InputMonitoringView;
+  onAllow: () => void;
+  onCancel?: () => void;
+}) {
   const firstTime = permission.state === 'unknown';
   return (
     <Notice
@@ -197,17 +234,24 @@ function AllowInputMonitoring({ permission, onCancel }: { permission: InputMonit
       role="status"
       actions={
         <>
-          <Button size="sm" variant="primary" icon="external" onClick={() => void window.agent.allowInputMonitoring()}>
-            {firstTime ? 'Ask again' : 'Open Settings'}
+          <Button size="sm" variant="primary" icon="external" onClick={onAllow}>
+            {firstTime ? 'Allow' : 'Open Settings'}
           </Button>
-          <Button size="sm" icon="x" onClick={onCancel}>
-            Cancel
-          </Button>
+          {onCancel && (
+            <Button size="sm" icon="x" onClick={onCancel}>
+              Cancel
+            </Button>
+          )}
         </>
       }
     >
       <strong>Allow keyboard-type readers.</strong>{' '}
-      {firstTime ? (
+      {firstTime && !onCancel ? (
+        <>
+          Choose <strong>Allow</strong>, then <strong>Open System Settings</strong> when macOS asks, and turn on{' '}
+          <strong>{permission.appName}</strong>.
+        </>
+      ) : firstTime ? (
         <>
           macOS is asking: choose <strong>Open System Settings</strong>, then turn on <strong>{permission.appName}</strong>.
         </>
@@ -216,7 +260,7 @@ function AllowInputMonitoring({ permission, onCancel }: { permission: InputMonit
           In <strong>Input Monitoring</strong>, turn on <strong>{permission.appName}</strong>.
         </>
       )}{' '}
-      The set-up carries on by itself.
+      {onCancel ? 'The set-up carries on by itself.' : 'Then it’s ready.'}
     </Notice>
   );
 }

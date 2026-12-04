@@ -13,7 +13,9 @@ When tagging a release, rename `Unreleased` to the version, e.g.
 - **Developer mode** moved to the About dialog (click the version number)
 - **Unpair** asks first and says what happens: the app stops accepting signatures from this computer, and requests waiting for it are cancelled
 - Smart-card (PC/SC) readers need no set-up. Readers that type the card number like a keyboard are set up under **Card reader**
-- On a Mac, setting up a keyboard-type reader asks for the Input Monitoring permission itself: allow it in the macOS prompt (or the Settings page the agent opens) and the set-up carries on by itself
+- Keyboard-type card readers such as the common "IC Reader" work as soon as they're plugged in, with no set-up. **Card reader** lists them as found automatically
+- On a Mac, the agent asks for the Input Monitoring permission these readers need when you first use one: allow it in the macOS prompt, or with **Open Settings** in the card prompt, and the wait for your card carries on by itself
+- A reader plugged in while the agent waits for your card is used at once, without approving again
 
 - ID cards: an app can bind your signature to your ID card, such as your UPLB ID. After you approve, tap the card on a USB card reader, then approve with Touch ID or Windows Hello
 - The card's number stays on this computer. Apps receive only a code derived from it, signed together with the document

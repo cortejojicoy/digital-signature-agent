@@ -257,6 +257,10 @@ export interface CardReadersView {
   readers: CardReaderView[];
   /** "vid:pid" of each keyboard-type reader set up; plugged in or not. */
   keyboardReaders: string[];
+  /** Keyboard-type readers plugged in that work without set-up: card readers by their id or name. */
+  detected: string[];
+  /** A keyboard-type reader is here, but macOS doesn't allow reading it yet (allowInputMonitoring). */
+  permission?: { appName: string; firstTime: boolean };
   /** Listing failed: why (say, the Smart Card service is off). */
   error?: string;
 }
@@ -278,7 +282,16 @@ export interface InputMonitoringView {
 export type JobState =
   | { state: 'waiting_for_os_prompt' }
   /** After Approve: tap the ID card. `error`: why the last tap didn't count. `readers`: plugged in now. */
-  | { state: 'waiting_for_card'; label: string; hint?: string; bind: boolean; error?: string; readers: CardReaderView[] }
+  | {
+      state: 'waiting_for_card';
+      label: string;
+      hint?: string;
+      bind: boolean;
+      error?: string;
+      readers: CardReaderView[];
+      /** A keyboard-type reader is plugged in, but macOS doesn't allow reading it yet. */
+      permission?: { appName: string; firstTime: boolean };
+    }
   /** Signing with the certificate password. */
   | { state: 'signing' }
   /** The certificate password was wrong (or missing): ask again in the same window. */

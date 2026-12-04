@@ -102,3 +102,13 @@ test('rfidInputMonitoring answers a known state, and the request resolves one', 
   // On a Mac whose answer is still unknown this shows the system prompt; CI's is decided.
   if (ks.rfidInputMonitoring() !== 'unknown') assert.ok(states.includes(await ks.rfidRequestInputMonitoring()));
 });
+
+test('rfidListKeyboards lists USB keyboard-class devices as keyboard-type readers', async () => {
+  const keyboards = await ks.rfidListKeyboards();
+  assert.ok(Array.isArray(keyboards));
+  for (const k of keyboards) {
+    assert.match(k.id, /^[0-9a-f]{4}:[0-9a-f]{4}$/);
+    assert.equal(typeof k.name, 'string');
+    assert.equal(k.transport, 'hid_wedge');
+  }
+});

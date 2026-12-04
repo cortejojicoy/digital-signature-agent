@@ -116,7 +116,9 @@ const readers = {
     { id: 'Identiv uTrust 3700 F CL Reader 0', name: 'Identiv uTrust 3700 F CL Reader 0', transport: 'pcsc' },
     { id: 'ffff:0035', name: 'Sycreader RFID Technology Co., Ltd SYC ID&IC USB Reader', transport: 'hid_wedge' },
   ],
-  keyboardReaders: ['ffff:0035', '08ff:0009'],
+  keyboardReaders: ['08ff:0009'],
+  detected: ['ffff:0035'],
+  permission: scenario === 'card-reader-permission' ? { appName: 'Kukux Sign Agent', firstTime: false } : undefined,
 };
 
 const slots = ['Prepared by', 'Reviewed by', 'Noted by', 'Recommending approval', 'Approved by'].map((label, i) => ({
@@ -170,6 +172,7 @@ window.addEventListener('load', () => {
         bind: false,
         error: 'This isn’t the ID bound to your signature (card 63F2). Tap that card.',
         readers: readers.readers,
+        permission: { appName: 'Kukux Sign Agent', firstTime: false },
       });
     }
     if (scenario === 'confirm-sign-error') {

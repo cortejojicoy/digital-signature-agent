@@ -600,6 +600,23 @@ Napi::Value RfidIdentifyHidReader(const Napi::CallbackInfo& info) {
         });
 }
 
+// rfidListKeyboards() → Promise<Array<{ id, name, transport: 'hid_wedge' }>>
+// Every USB keyboard-class device plugged in; the agent picks the card readers.
+Napi::Value RfidListKeyboards(const Napi::CallbackInfo& info) {
+    auto result = std::make_shared<std::vector<rfid::Reader>>();
+    auto* worker = new Worker(
+        info.Env(), [result] { *result = rfid::listHidKeyboards(); },
+        [result](Napi::Env env) -> Napi::Value {
+            Napi::Array out = Napi::Array::New(env, result->size());
+            for (size_t i = 0; i < result->size(); ++i) out.Set(static_cast<uint32_t>(i), readerToJs(env, (*result)[i]));
+            return out;
+        },
+        /*keyLock=*/false);
+    Napi::Promise promise = worker->promise();
+    worker->Queue();
+    return promise;
+}
+
 const char* inputAccessName(rfid::InputAccess a) {
     switch (a) {
         case rfid::InputAccess::NotNeeded: return "not_needed";
@@ -689,6 +706,7 @@ Napi::Object Init(Napi::Env env, Napi::Object exports) {
     exports.Set("rfidWaitForTap", Napi::Function::New(env, RfidWaitForTap));
     exports.Set("rfidCancel", Napi::Function::New(env, RfidCancel));
     exports.Set("rfidIdentifyHidReader", Napi::Function::New(env, RfidIdentifyHidReader));
+    exports.Set("rfidListKeyboards", Napi::Function::New(env, RfidListKeyboards));
     exports.Set("rfidInputMonitoring", Napi::Function::New(env, RfidInputMonitoring));
     exports.Set("rfidRequestInputMonitoring", Napi::Function::New(env, RfidRequestInputMonitoring));
     exports.Set("_rfidCardDigest", Napi::Function::New(env, RfidCardDigestForTest));

@@ -31,7 +31,7 @@ const SCENARIOS = [
   { name: 'status-about', click: '.version-line .link-btn', root: '.dialog' },
   { name: 'storage-first' },
   { name: 'card-reader', click: '.tool-btn:nth-child(2)' },
-  { name: 'card-reader-permission', click: ['.tool-btn:nth-child(2)', '.page-fill > .btn:last-of-type'], visible: '.notice' },
+  { name: 'card-reader-permission', click: '.tool-btn:nth-child(2)', visible: '.notice' },
   { name: 'verify-landing', click: '.tool-btn:nth-child(1)' },
   { name: 'verify-report' },
   { name: 'pair', hash: '/pair' },
