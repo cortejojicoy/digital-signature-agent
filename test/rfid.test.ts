@@ -127,6 +127,30 @@ describe('createRfid', () => {
   });
 });
 
+describe('Input Monitoring (macOS permission for keyboard-type readers)', () => {
+  it('reports the addon’s answer and asks through it', async () => {
+    const asked: string[] = [];
+    const addon = Object.assign(new FakeRfidAddon(), {
+      rfidInputMonitoring: () => 'denied' as const,
+      rfidRequestInputMonitoring: async () => {
+        asked.push('prompt');
+        return 'granted' as const;
+      },
+    });
+    const rfid = createRfid(addon);
+    expect(rfid.inputMonitoring()).toBe('denied');
+    expect(await rfid.requestInputMonitoring()).toBe('granted');
+    expect(asked).toEqual(['prompt']);
+  });
+
+  it('needs nothing with an addon built before the permission calls, or none', async () => {
+    const rfid = createRfid(new FakeRfidAddon());
+    expect(rfid.inputMonitoring()).toBe('not_needed');
+    expect(await rfid.requestInputMonitoring()).toBe('not_needed');
+    expect(NO_RFID.inputMonitoring()).toBe('not_needed');
+  });
+});
+
 describe('keyboard-type reader settings', () => {
   it('keeps valid, distinct ids, at most four', () => {
     expect(cleanWedgeDevices(['ffff:0035', 'FFFF:0035', 'ffff:0035', 'nope', 7, '08ff:0009'])).toEqual(['ffff:0035', '08ff:0009']);
