@@ -69,11 +69,40 @@ p {
   display: flex;
   flex-direction: column;
   gap: 16px;
-  overflow-y: auto;
+  /* The window has one fixed size and the page never scrolls; a view's
+     .page-fill region is the one part that may (agent-window-and-unpair-sync-plan.md A2). */
+  overflow: hidden;
 }
 
 .page > * {
   flex-shrink: 0;
+}
+
+/* The one region of a view that takes the room left, and scrolls if it must. */
+.page > .page-fill {
+  flex: 0 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+/* A .page-fill holding several cards. */
+.page-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.page-stack > * {
+  flex-shrink: 0;
+}
+
+/* A long document title: two lines, the rest in its tooltip. */
+.line-clamp-2 {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
 }
 
 .page-center {
@@ -749,9 +778,49 @@ input:disabled {
   place-items: center;
 }
 
-.dev-card {
+/* Tools: verify a PDF, card reader. Two buttons side by side. */
+.tools {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
   margin-top: auto;
-  padding: 14px 16px;
+}
+
+.tool-btn {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 10px 12px;
+  border-radius: var(--radius);
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.tool-btn:hover {
+  background: var(--inset);
+}
+
+.tool-btn:focus-visible {
+  outline: 2px solid var(--accent-text);
+  outline-offset: 2px;
+}
+
+.tool-btn .grow > * {
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dialog-toggle {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--inset);
 }
 
 .toggle-title {
@@ -983,6 +1052,11 @@ input:disabled {
 .reader-status {
   color: var(--muted);
   font-size: 13px;
+  max-width: 100%;
+}
+
+.reader-status.line-clamp-2 {
+  overflow-wrap: anywhere;
 }
 
 .reader-status.reader-missing {
@@ -991,7 +1065,7 @@ input:disabled {
 
 .reader-list {
   list-style: none;
-  margin: 10px 0 0;
+  margin: 0;
   padding: 0;
 }
 

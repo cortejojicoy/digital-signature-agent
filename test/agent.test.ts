@@ -490,6 +490,14 @@ describe('request authentication', () => {
     expect(h.keystore.keys.size).toBe(0);
     expect([...h.server.devices.values()][0].revoked).toBe(true);
   });
+
+  it('unpair leaves no request waiting for this computer on the server', async () => {
+    const h = await setup();
+    await h.pairNow();
+    const { uuid } = h.server.createJob('Waiting for this computer', DOC_HASH);
+    await h.agent.unpair('test-server');
+    expect(h.server.jobs.get(uuid)).toMatchObject({ status: 'rejected', result: { reason: 'device_unpaired' } });
+  });
 });
 
 // ── One signature per app, per computer (multi-app-pairing-plan.md) ──

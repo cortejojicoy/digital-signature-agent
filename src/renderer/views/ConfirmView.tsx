@@ -189,7 +189,7 @@ export function ConfirmView({ jobId }: { jobId: string }) {
           )}
         </section>
 
-        <section className="card">
+        <section className="card page-fill">
           <dl className="facts">
             {job.signerName && (
               <>
@@ -227,7 +227,8 @@ export function ConfirmView({ jobId }: { jobId: string }) {
         </Notice>
       )}
 
-      <section className="card">
+      {/* The view's one scrolling region: in the rare worst case its rows scroll, never Approve / Decline. */}
+      <section className="card page-fill">
         <div className="row row-top">
           <span className="tile tile-sm">
             <Icon name="document" size={20} />
@@ -240,7 +241,9 @@ export function ConfirmView({ jobId }: { jobId: string }) {
                   ? `Bind your ${job.card.label}`
                   : (PURPOSES[job.purpose] ?? job.purpose)}
             </div>
-            <div className="document-title">{job.documentTitle}</div>
+            <div className="document-title line-clamp-2" title={job.documentTitle}>
+              {job.documentTitle}
+            </div>
           </div>
         </div>
         <dl className="facts divider-top">
@@ -309,7 +312,10 @@ function CardPromptView({
           {state.error}
         </Notice>
       )}
-      <p className={`reader-status ${readers.length ? '' : 'reader-missing'}`}>
+      <p
+        className={`reader-status line-clamp-2 ${readers.length ? '' : 'reader-missing'}`}
+        title={readers.length ? readers.map((r) => r.name).join(', ') : undefined}
+      >
         {readers.length ? `Reader: ${readers.map((r) => r.name).join(', ')}` : 'No card reader found. Plug one in.'}
       </p>
       <Button icon="x" onClick={onCancel}>

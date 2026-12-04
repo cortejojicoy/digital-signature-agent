@@ -111,7 +111,7 @@ export function CertificatePairView({ origin, code, onDone, onImport }: Props) {
         }
       />
 
-      <section className="card">
+      <section className="card page-fill">
         <div className="inset-row">
           <span className="accent-icon">
             <Icon name="certificate" size={20} />

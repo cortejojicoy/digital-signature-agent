@@ -10,12 +10,14 @@ interface Props {
   platform: StatusView['platform'];
   capabilities: StatusView['capabilities'];
   update: UpdateView;
+  developerMode: StatusView['developerMode'];
+  onDeveloperMode: (on: boolean) => void;
   onClose: () => void;
 }
 
 // Opened from the version: what the agent does on this computer, and
 // whether it's up to date. Plain words, no changelog.
-export function AboutDialog({ version, platform, capabilities, update, onClose }: Props) {
+export function AboutDialog({ version, platform, capabilities, update, developerMode, onDeveloperMode, onClose }: Props) {
   const dialog = useRef<HTMLElement>(null);
 
   useEffect(() => {
@@ -59,6 +61,25 @@ export function AboutDialog({ version, platform, capabilities, update, onClose }
             ))}
           </ul>
         </div>
+
+        {/* Moved here from the status screen, so it never costs the paired apps room. */}
+        <label className="toggle-row dialog-toggle">
+          <span className="tile tile-xs tile-neutral">
+            <Icon name="code" />
+          </span>
+          <span className="grow">
+            <span className="toggle-title">Developer mode</span>
+            <span className="sub">{developerMode.locked ? 'Always on in npm run dev' : 'Allow local HTTP apps for testing'}</span>
+          </span>
+          <input
+            type="checkbox"
+            role="switch"
+            className="switch"
+            checked={developerMode.on}
+            disabled={developerMode.locked}
+            onChange={(e) => onDeveloperMode(e.target.checked)}
+          />
+        </label>
 
         <footer className="dialog-footer">
           <button type="button" className="link-btn link-accent" onClick={() => void window.agent.openReleases()}>

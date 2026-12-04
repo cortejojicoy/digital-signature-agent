@@ -510,6 +510,16 @@ export class MockSigningServer {
           throw new HttpError(503, 'unavailable', 'Service unavailable.');
         }
         device.revoked = true;
+        // As the package's CloseDeviceWork does (agent-window-and-unpair-sync-plan.md B2):
+        // nothing is left waiting for a computer that's gone.
+        for (const job of this.jobs.values()) {
+          const open = job.status === 'pending' || job.status === 'claimed';
+          const forThisComputer = job.deviceUuid === device.uuid || (job.deviceUuid === null && job.userId === device.userId);
+          if (open && forThisComputer) {
+            job.status = 'rejected';
+            job.result = { reason: 'device_unpaired' };
+          }
+        }
         return send(res, 204, null);
       }
       if (method === 'POST' && (m = /^\/signature\/agent\/jobs\/([^/]+)\/claim$/.exec(path))) {

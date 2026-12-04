@@ -16,6 +16,7 @@
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "vitest run",
     "test:native": "node --test native/test/*.test.mjs",
+    "test:fit": "electron scripts/window-fit/main.cjs",
     "dist": "npm run build && npm run rebuild:native && electron-builder",
     "dist:mac": "npm run build && npm run rebuild:native && electron-builder --mac",
     "dist:win": "npm run build && npm run rebuild:native && electron-builder --win",

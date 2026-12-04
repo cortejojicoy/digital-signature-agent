@@ -77,7 +77,7 @@ export function KeyStorageView({ status, onImport, onDone, onCancel }: Props) {
     return (
       <main className="page">
         <PageHeader title={`Switch to ${target}?`} sub="These apps will be unpaired and their keys deleted." onBack={() => setConfirming(false)} />
-        <section className="card">
+        <section className="card page-fill">
           <ul className="leaving-list">
             {leaving.map((s) => (
               <li key={s.id} className="row">
@@ -113,7 +113,7 @@ export function KeyStorageView({ status, onImport, onDone, onCancel }: Props) {
     <main className="page">
       <PageHeader title="Where should your key live?" sub="You can change this later." onBack={onCancel} />
 
-      <fieldset className="choices">
+      <fieldset className="choices page-fill">
         <legend className="visually-hidden">Key storage</legend>
         <label className={`choice ${choice === 'platform' ? 'is-selected' : ''}`}>
           <span className={`tile ${choice === 'platform' ? '' : 'tile-neutral'}`}>

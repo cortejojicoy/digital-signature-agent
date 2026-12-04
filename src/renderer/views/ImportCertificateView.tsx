@@ -99,7 +99,7 @@ export function ImportCertificateView({ onDone, onBack }: Props) {
     <form className="page" onSubmit={(e) => void open(e)}>
       <PageHeader title="Import certificate" sub="A .p12 or .pfx file, such as PNPKI." onBack={busy === 'importing' ? undefined : onBack} />
 
-      <section className="card">
+      <section className="card page-fill">
         <div className="inset-row">
           <span className="tile tile-xs tile-file">
             <Icon name="file" />
