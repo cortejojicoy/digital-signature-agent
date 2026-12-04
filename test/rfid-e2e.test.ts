@@ -7,7 +7,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { Agent } from '../src/main/agent';
 import type { CardPrompt, ConfirmRequest } from '../src/main/jobs';
@@ -32,6 +32,10 @@ interface Harness {
   prompts: Array<{ jobId: string; prompt: CardPrompt | null }>;
   /** Aborts the card wait, as Decline / closing the window does. */
   abortCard(): void;
+  /** Keyboard-type readers the next wait listens to (set up, or found plugged in). */
+  keyboards: string[];
+  /** The readers changed mid-wait: the main process restarts the wait. */
+  restartCard(): void;
 }
 
 let dir: string;
@@ -45,6 +49,7 @@ async function setup(opts: { server?: MockServerOptions; steps?: FakeTap[]; rfid
   await store.load();
   const reader = new FakeRfidAddon(opts.steps ?? []);
   let abort = new AbortController();
+  let restart = new AbortController();
 
   const h: Harness = {
     server,
@@ -54,6 +59,8 @@ async function setup(opts: { server?: MockServerOptions; steps?: FakeTap[]; rfid
     prompts: [],
     agent: null as unknown as Agent,
     abortCard: () => abort.abort(),
+    keyboards: [],
+    restartCard: () => restart.abort(),
   };
   h.agent = new Agent({
     keystore,
@@ -67,9 +74,10 @@ async function setup(opts: { server?: MockServerOptions; steps?: FakeTap[]; rfid
       return true;
     },
     rfid: opts.rfid === null ? undefined : (opts.rfid ?? createRfid(reader)),
-    wedgeDevices: () => [],
+    wedgeDevices: async () => h.keyboards,
     onCardPrompt: (jobId, prompt) => h.prompts.push({ jobId, prompt }),
     cardSignal: () => abort.signal,
+    cardRestartSignal: () => (restart = new AbortController()).signal,
   });
   const { uuid, userCode } = server.startPairing('42');
   await h.agent.pair(server.origin, userCode, {
@@ -148,6 +156,21 @@ describe('signing with the bound card', () => {
     expect(h.prompts[0].prompt).toEqual({ label: 'UPLB ID', hint, bind: false });
     // The OS prompt comes after the tap and reads as before.
     expect(h.keystore.prompts.at(-1)).toBe('sign "Leave form" as Juan dela Cruz');
+  });
+
+  it('a reader plugged in mid-wait restarts the wait with it, without an error or a second Approve', async () => {
+    const h = await bound(['wait', { uid: MY_CARD, transport: 'hid_wedge' }], { allowHidWedge: true });
+    const { uuid, link } = h.server.createJob('Leave form', DOC_HASH, '42', { requireCard: true });
+    const outcome = h.agent.handleLink(link);
+    await vi.waitFor(() => expect(h.reader.waits).toHaveLength(2));
+    // The IC Reader is plugged in (or its macOS permission allowed).
+    h.keyboards = ['ffff:0035'];
+    h.restartCard();
+
+    expect(await outcome).toEqual({ result: 'completed', jobId: uuid });
+    expect(h.reader.waits.at(-1)!.wedgeDevices).toEqual(['ffff:0035']);
+    expect(h.confirms.filter((c) => c.job.uuid === uuid)).toHaveLength(1);
+    expect(h.prompts.map((p) => p.prompt?.error)).toEqual([undefined, undefined, undefined]);
   });
 
   it('shows "wrong card" and keeps waiting until the bound card is tapped', async () => {
