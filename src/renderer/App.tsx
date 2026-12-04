@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 
 import type { AgentBridge, StatusView as Status } from '../shared/ipc';
+import { CardReaderSettingsView } from './views/CardReaderSettingsView';
 import { CertificatePairView } from './views/CertificatePairView';
 import { ConfirmView } from './views/ConfirmView';
 import { ImportCertificateView } from './views/ImportCertificateView';
@@ -25,7 +26,9 @@ type Route =
   // "Open in Kukux Sign Agent" in certificate mode (certificate-password-pairing-plan.md §3)
   | { name: 'pair-certificate'; origin: string; code: string }
   // Verify a PDF: opened from the status screen, dropped on the window, or opened with the agent
-  | { name: 'verify'; request?: VerifyRequest };
+  | { name: 'verify'; request?: VerifyRequest }
+  // ID card readers, from the status screen's Tools row (agent-window-and-unpair-sync-plan.md A3)
+  | { name: 'card-reader' };
 
 function parseHash(): Route {
   const hash = window.location.hash.replace(/^#/, '');
@@ -109,6 +112,8 @@ export function App() {
           onImport={() => setRoute({ name: 'import-certificate', then: { origin: route.origin, code: route.code } })}
         />
       );
+    case 'card-reader':
+      return <CardReaderSettingsView onBack={() => setRoute({ name: 'status' })} />;
     case 'verify':
       return <VerifyView request={route.request} onBack={() => setRoute({ name: 'status' })} />;
     case 'pair':
@@ -128,6 +133,7 @@ export function App() {
           onChangeStorage={() => setRoute({ name: 'storage' })}
           onImport={() => setRoute({ name: 'import-certificate' })}
           onVerify={() => setRoute({ name: 'verify' })}
+          onCardReader={() => setRoute({ name: 'card-reader' })}
         />
       );
   }
