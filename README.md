@@ -76,7 +76,11 @@ is hashed with the app's salt, and the hash is signed together with the
 document by the same Touch ID / Windows Hello approval. Smart-card (PC/SC)
 readers such as the ACS ACR122U work without set-up. Readers that type the
 card number like a keyboard must be set up under **Card reader** in the
-main window's Tools row, and apps can refuse them. Design, threat model and server
+main window's Tools row, and apps can refuse them. On macOS that needs the
+Input Monitoring permission, which no app can turn on for itself: the set-up
+shows the system prompt the first time, opens System Settings at Input
+Monitoring after that, and carries on once it's allowed. Under `npm run dev`
+macOS asks for Electron, or the terminal it was started from. Design, threat model and server
 checks: [rfid-uplb-binding-plan.html](rfid-uplb-binding-plan.html).
 
 To learn what chip a card carries, and whether its number stays the same
