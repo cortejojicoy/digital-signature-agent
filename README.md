@@ -75,8 +75,8 @@ says *Tap your UPLB ID*. The card's number never leaves the native module: it
 is hashed with the app's salt, and the hash is signed together with the
 document by the same Touch ID / Windows Hello approval. Smart-card (PC/SC)
 readers such as the ACS ACR122U work without set-up. Readers that type the
-card number like a keyboard must be set up under **ID card reader** in the
-main window, and apps can refuse them. Design, threat model and server
+card number like a keyboard must be set up under **Card reader** in the
+main window's Tools row, and apps can refuse them. Design, threat model and server
 checks: [rfid-uplb-binding-plan.html](rfid-uplb-binding-plan.html).
 
 To learn what chip a card carries, and whether its number stays the same
@@ -130,7 +130,16 @@ npm run rebuild:native      # release build: universal on macOS
 npm run test:native         # software backend; KUKUX_KEYSTORE_BACKEND=auto for hardware
 npm test                    # vitest: canonical vectors, links, API, store, end-to-end
 npm run typecheck
+npm run build && npm run test:fit   # every view fits the fixed 460 × 608 window, no page scroll
 ```
+
+Every window has one fixed size and its page never scrolls. A view marks at
+most one region `.page-fill`, which takes the room left and scrolls if it
+must (the paired apps list, a confirm's details). `test:fit` opens each view
+in a real Electron window with worst-case fixtures
+(`scripts/window-fit/preload.cjs`) and fails if any page overflows or a block
+is cut off; add `-- --shots <dir>` for a screenshot per view. See
+[agent-window-and-unpair-sync-plan.md](agent-window-and-unpair-sync-plan.md).
 
 Run the app against the local mock server:
 
@@ -160,7 +169,7 @@ agent choose **Software certificate**, import the file, then pair as usual.
 
 ### Testing against a local project
 
-Turn on **Developer mode** in the agent window (it's always on under
+Turn on **Developer mode** in the agent's About dialog (click the version; it's always on under
 `npm run dev`; installed builds ask for confirmation and default to off). It
 lets the agent accept plain `http://` for local addresses: `localhost`,
 `127.x`, `[::1]`, private LAN IPs (`10.x`, `172.16–31.x`, `192.168.x`,
