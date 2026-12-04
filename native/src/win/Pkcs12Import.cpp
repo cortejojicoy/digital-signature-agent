@@ -112,17 +112,24 @@ Bytes plaintextBlob(NCRYPT_KEY_HANDLE key, LPCWSTR type) {
     }
     secureZero(random, sizeof(random));
 
-    // PBEParameter ::= SEQUENCE { salt OCTET STRING (8), iterationCount INTEGER (2000) }
-    uint8_t pbe[] = {0x30, 0x0e, 0x04, 0x08, 0, 0, 0, 0, 0, 0, 0, 0, 0x02, 0x02, 0x07, 0xd0};
-    if (BCryptGenRandom(nullptr, pbe + 4, 8, BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0) {
+    // CNG takes the PBE parameters as a CRYPT_PKCS12_PBE_PARAMS followed by
+    // the salt bytes, not as a DER PBEParameter, and the OID as a wide
+    // string: either the other way is NTE_INVALID_PARAMETER (0x80090027).
+    // This is the layout .NET's CngKeyLite.ExportPkcs8KeyBlob uses.
+    struct PbeParams {
+        int iterations;
+        ULONG saltBytes;
+        uint8_t salt[8];
+    } pbe{2000, 8, {}};
+    if (BCryptGenRandom(nullptr, pbe.salt, sizeof(pbe.salt), BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0) {
         throw Error(ErrorCode::Internal, "BCryptGenRandom failed");
     }
-    static char kOid[] = szOID_PKCS_12_pbeWithSHA1And3KeyTripleDES;
+    static wchar_t kOid[] = L"" szOID_PKCS_12_pbeWithSHA1And3KeyTripleDES;
     const ULONG secretBytes = static_cast<ULONG>((secret.size() + 1) * sizeof(wchar_t));
     NCryptBuffer exportParams[] = {
         {secretBytes, NCRYPTBUFFER_PKCS_SECRET, secret.data()},
         {static_cast<ULONG>(sizeof(kOid)), NCRYPTBUFFER_PKCS_ALG_OID, kOid},
-        {static_cast<ULONG>(sizeof(pbe)), NCRYPTBUFFER_PKCS_ALG_PARAM, pbe},
+        {static_cast<ULONG>(sizeof(pbe)), NCRYPTBUFFER_PKCS_ALG_PARAM, &pbe},
     };
     NCryptBufferDesc exportDesc{NCRYPTBUFFER_VERSION, 3, exportParams};
     Bytes pkcs8 = exportBlob(key, NCRYPT_PKCS8_PRIVATE_KEY_BLOB, &exportDesc, &s);
