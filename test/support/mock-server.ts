@@ -9,11 +9,13 @@
 // device per computer and app, one computer per account, blocked device
 // types, and for software certificates the chain, revocation and one
 // computer per certificate). It also plays the hub: usernameless sign-in
-// (login links), transfer jobs and requesting_app.
+// (login links), transfer jobs and requesting_app. And ID cards
+// (rfid-uplb-binding-plan.html): bind_card jobs, jobs that need the bound
+// card, and the server's card checks.
 //
 // Self-contained (node: imports only) so Node can run it directly with type
 // stripping.
-import { X509Certificate, createHash, createPublicKey, randomBytes, randomUUID, verify } from 'node:crypto';
+import { X509Certificate, createHash, createHmac, createPublicKey, randomBytes, randomUUID, timingSafeEqual, verify } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -40,6 +42,10 @@ export interface MockServerOptions {
   trustedRoots?: Buffer[];
   /** Upper-case hex serials to treat as revoked, standing in for OCSP / CRL. */
   revokedSerials?: string[];
+  /** Mirrors digital-signature.rfid.allow_hid_wedge. Off by default. */
+  allowHidWedge?: boolean;
+  /** Mirrors digital-signature.rfid.card_label. */
+  cardLabel?: string;
   users?: MockUser[];
   now?: () => number;
 }
@@ -93,7 +99,7 @@ export interface Job {
   uuid: string;
   userId: string;
   deviceUuid: string | null;
-  purpose: 'sign_receipt' | 'login' | 'transfer';
+  purpose: 'sign_receipt' | 'login' | 'transfer' | 'bind_card';
   title: string;
   payloadHash: string;
   nonce: string;
@@ -104,14 +110,28 @@ export interface Job {
   requestingApp?: string;
   login?: { match_code: string; browser: string; ip: string };
   transfer?: { name: string; device: string };
+  /** The job needs the holder's ID card (every bind_card job does). */
+  requiresCard?: boolean;
 }
 
 export interface JobOptions {
-  purpose?: 'sign_receipt' | 'transfer';
+  purpose?: 'sign_receipt' | 'transfer' | 'bind_card';
   /** The hub app that asked (hub only). */
   requestingApp?: string;
   /** Purpose `transfer`: whose signature moves, and to which computer. */
   transfer?: { name: string; device: string };
+  /** Sign only with the bound ID card on a reader (digital-signature.rfid.require_for_signing). */
+  requireCard?: boolean;
+}
+
+/** A bound ID card. Only HMAC(pepper, card digest) is kept, as the package does. */
+export interface MockCard {
+  userId: string;
+  digestHmac: string;
+  hint: string;
+  transport: string;
+  cardType: string;
+  revoked: boolean;
 }
 
 /** A usernameless sign-in: no user until a paired device claims it. */
@@ -213,6 +233,12 @@ export class MockSigningServer {
   readonly presence = new Map<string, PresenceCheck>();
   readonly logins = new Map<string, LoginChallenge>();
   readonly seenRequestNonces = new Set<string>();
+  /** ID cards (rfid-uplb-binding-plan.html): the installation salt sent to agents, and the pepper that never leaves. */
+  readonly rfidSalt = randomBytes(32);
+  readonly rfidPepper = randomBytes(32);
+  readonly cards: MockCard[] = [];
+  allowHidWedge: boolean;
+  cardLabel: string;
   private readonly http = createServer((req, res) => void this.route(req, res));
   private readonly now: () => number;
   private readonly options: MockServerOptions;
@@ -220,6 +246,8 @@ export class MockSigningServer {
   constructor(options: MockServerOptions = {}) {
     this.options = options;
     this.serverId = options.serverId ?? 'test-server';
+    this.allowHidWedge = options.allowHidWedge === true;
+    this.cardLabel = options.cardLabel ?? 'UPLB ID';
     this.serverName = options.serverName ?? 'Test Signing App';
     this.minVersion = options.minVersion ?? '0.0.0';
     this.requirePresence = options.requirePresence ?? false;
@@ -381,6 +409,7 @@ export class MockSigningServer {
       expiresAt: this.now() + 300_000,
       requestingApp: options.requestingApp,
       transfer: options.transfer,
+      requiresCard: options.purpose === 'bind_card' || options.requireCard === true,
     };
     this.jobs.set(job.uuid, job);
     const link = `kukuxsign://job/${job.uuid}?t=${linkToken}&s=${this.serverId}`;
@@ -452,6 +481,7 @@ export class MockSigningServer {
             purpose: json.purpose,
             requestingApp: json.requesting_app,
             transfer: json.transfer,
+            requireCard: json.require_card === true,
           }),
         );
       }
@@ -742,20 +772,96 @@ export class MockSigningServer {
       ...(job.requestingApp ? { requesting_app: { name: job.requestingApp } } : {}),
       ...(job.login ? { login: job.login } : {}),
       ...(job.transfer ? { transfer: job.transfer } : {}),
+      ...(job.requiresCard ? { rfid: this.cardRequirement(job) } : {}),
     };
   }
 
-  private completeJob(device: Device, uuid: string, json: { proof?: string }) {
+  /** The job's `rfid` block. A bind_card job names no card; a signing job names the bound one. */
+  private cardRequirement(job: Job) {
+    const bound = job.purpose === 'bind_card' ? undefined : this.activeCard(job.userId);
+    return {
+      required: true,
+      salt: this.rfidSalt.toString('base64url'),
+      ...(bound?.hint ? { hint: bound.hint } : {}),
+      transports: this.allowHidWedge ? ['pcsc', 'hid_wedge'] : ['pcsc'],
+      label: this.cardLabel,
+    };
+  }
+
+  activeCard(userId: string): MockCard | undefined {
+    return this.cards.find((c) => c.userId === userId && !c.revoked);
+  }
+
+  cardHmac(digest: string): string {
+    return createHmac('sha256', this.rfidPepper).update(digest).digest('hex');
+  }
+
+  /**
+   * The checks a job that needs a card makes before its proof (package:
+   * AgentJobService::complete). Returns the payload hash the proof covers.
+   */
+  private checkCard(job: Job, card: unknown): { payloadHash: string; digest: string; transport: string; cardType: string } {
+    const c = (card ?? {}) as { digest?: unknown; transport?: unknown; card_type?: unknown };
+    if (typeof c.digest !== 'string' || !/^[0-9a-f]{64}$/.test(c.digest)) {
+      throw new HttpError(422, 'card_required', 'This request needs your ID card.');
+    }
+    const transport = String(c.transport ?? '');
+    if (transport !== 'pcsc' && transport !== 'hid_wedge') throw new HttpError(422, 'card_required', 'Unknown card reader kind.');
+    if (transport === 'hid_wedge' && !this.allowHidWedge) {
+      throw new HttpError(422, 'card_transport_refused', 'This app needs a smart-card (PC/SC) reader.');
+    }
+    if (job.purpose !== 'bind_card') {
+      const bound = this.activeCard(job.userId);
+      if (!bound) throw new HttpError(422, 'card_not_bound', `Bind your ${this.cardLabel} first.`);
+      const a = Buffer.from(bound.digestHmac, 'hex');
+      const b = Buffer.from(this.cardHmac(c.digest), 'hex');
+      if (!timingSafeEqual(a, b)) throw new HttpError(422, 'card_mismatch', `This is not the ${this.cardLabel} bound to your signature.`);
+    }
+    return {
+      payloadHash: sha256(`rfid-v1|${job.payloadHash}|${c.digest}`),
+      digest: c.digest,
+      transport,
+      cardType: String(c.card_type ?? 'unknown'),
+    };
+  }
+
+  /** After a bind_card proof verified: one card per account, one account per card. */
+  private bindCard(job: Job, digest: string, transport: string, cardType: string): MockCard {
+    const hmac = this.cardHmac(digest);
+    if (this.cards.some((c) => c.digestHmac === hmac && c.userId !== job.userId)) {
+      throw new HttpError(409, 'card_bound_elsewhere', `This ${this.cardLabel} is already bound to another account.`);
+    }
+    for (const c of this.cards) if (c.userId === job.userId) c.revoked = true;
+    const existing = this.cards.find((c) => c.digestHmac === hmac);
+    if (existing) {
+      existing.revoked = false;
+      return existing;
+    }
+    const card: MockCard = { userId: job.userId, digestHmac: hmac, hint: digest.slice(0, 4).toUpperCase(), transport, cardType, revoked: false };
+    this.cards.push(card);
+    return card;
+  }
+
+  private completeJob(device: Device, uuid: string, json: { proof?: string; card?: unknown }) {
     const job = this.jobs.get(uuid);
     if (!job || job.deviceUuid !== device.uuid || job.status !== 'claimed') {
       throw new HttpError(409, 'job_unavailable', 'Job is not claimed by this device.');
     }
-    const message = canonical(job.purpose, job.nonce, job.userId, job.payloadHash);
+    // Card first: a wrong card is reported as such, not as a bad proof.
+    const card = job.requiresCard ? this.checkCard(job, json.card) : null;
+    const message = canonical(job.purpose, job.nonce, job.userId, card ? card.payloadHash : job.payloadHash);
     if (!verifyProof(device.algorithm, device.identityKey, message, String(json.proof ?? ''))) {
       throw new HttpError(422, 'invalid_proof', 'The signing proof did not verify.');
     }
+    const bound = card && job.purpose === 'bind_card' ? this.bindCard(job, card.digest, card.transport, card.cardType) : null;
     job.status = 'completed';
-    job.result = { device_uuid: device.uuid, protection: device.protection, label: device.label };
+    job.result = {
+      device_uuid: device.uuid,
+      protection: device.protection,
+      label: device.label,
+      ...(card ? { card_hint: card.digest.slice(0, 4).toUpperCase(), card_transport: card.transport } : {}),
+      ...(bound ? { bound_card: bound.hint } : {}),
+    };
     return { status: job.status };
   }
 
@@ -828,6 +934,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     // Virtual machines are refused by default, like the package.
     blockedDeviceTypes: args.includes('--allow-vm') ? [] : undefined,
     acceptsCertificates: args.includes('--certificates'),
+    allowHidWedge: args.includes('--allow-hid-wedge'),
     trustedRoots: [fixture('pnpki/philippine-root-ca-g2.cer'), fixture('pkcs12/test-root.cer')],
     revokedSerials: args.flatMap((a, i) => (a === '--revoke' && args[i + 1] ? [args[i + 1]] : [])),
   });
@@ -843,6 +950,8 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   console.log('                            then: open "<link from the response>"');
   console.log(`Hub-style jobs:             add "requesting_app":"performance", or "purpose":"transfer","transfer":{"name":"Juan dela Cruz","device":"MacBook Air"}`);
   console.log(`Sign in (login link):       curl -X POST ${origin}/__dev/logins`);
+  console.log(`ID card:                    "purpose":"bind_card" to bind one, then "require_card":true on a job`);
+  console.log('                            (no reader? run the agent with KUKUX_RFID_FAKE_UID=04a22b5a1c3d80)');
   if (server.acceptsCertificates) {
     const revoked = [...server.revokedSerials];
     console.log(`\nSoftware certificates: on (PNPKI root and test root trusted)${revoked.length ? `; revoked: ${revoked.join(', ')}` : ''}`);

@@ -75,10 +75,10 @@ describe('SettingsStore', () => {
     const dir = await mkdtemp(path.join(tmpdir(), 'settings-'));
     try {
       const settings = new SettingsStore(dir);
-      expect(await settings.load()).toEqual({ developerMode: false, keyStorage: null });
+      expect(await settings.load()).toEqual({ developerMode: false, keyStorage: null, wedgeDevices: [] });
       await settings.update({ developerMode: true });
-      expect(JSON.parse(await readFile(path.join(dir, 'settings.json'), 'utf8'))).toEqual({ developerMode: true, keyStorage: null });
-      expect(await new SettingsStore(dir).load()).toEqual({ developerMode: true, keyStorage: null });
+      expect(JSON.parse(await readFile(path.join(dir, 'settings.json'), 'utf8'))).toEqual({ developerMode: true, keyStorage: null, wedgeDevices: [] });
+      expect(await new SettingsStore(dir).load()).toEqual({ developerMode: true, keyStorage: null, wedgeDevices: [] });
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
