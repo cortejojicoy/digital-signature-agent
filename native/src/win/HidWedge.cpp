@@ -388,6 +388,19 @@ std::vector<Reader> listHidReaders(const std::vector<std::string>& allowed) {
     return out;
 }
 
+std::vector<Reader> listHidKeyboards() {
+    std::vector<Reader> out;
+    for (HANDLE device : attachedKeyboards()) {
+        // No VID/PID in the path (say, the PS/2 or a virtual keyboard): not a USB reader.
+        auto reader = readerFor(device, {});
+        if (!reader) continue;
+        bool seen = false;
+        for (auto& r : out) seen = seen || r.id == reader->id;
+        if (!seen) out.push_back(*reader);
+    }
+    return out;
+}
+
 // Raw Input needs no permission on Windows.
 InputAccess inputMonitoringAccess() { return InputAccess::NotNeeded; }
 bool requestInputMonitoring() { return true; }
