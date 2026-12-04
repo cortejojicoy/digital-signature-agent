@@ -74,9 +74,14 @@ then ask for the card on every signing. After **Approve**, the confirm window
 says *Tap your UPLB ID*. The card's number never leaves the native module: it
 is hashed with the app's salt, and the hash is signed together with the
 document by the same Touch ID / Windows Hello approval. Smart-card (PC/SC)
-readers such as the ACS ACR122U work without set-up. Readers that type the
-card number like a keyboard must be set up under **Card reader** in the
-main window's Tools row, and apps can refuse them. On macOS that needs the
+readers such as the ACS ACR122U work without set-up. So do readers that type
+the card number like a keyboard when the agent recognises them, by USB id
+(`KNOWN_KEYBOARD_READERS` in `src/main/rfid.ts`, e.g. `ffff:0035` "IC
+Reader") or by name ("RFID", "NFC", "IC Reader"…): they're listened to only
+while a signature waits for a card. Others are set up under **Card reader**
+in the main window's Tools row by tapping a card. Apps can refuse
+keyboard-type readers. A reader plugged in, or its permission allowed,
+during a card wait restarts the wait with it. On macOS that needs the
 Input Monitoring permission, which no app can turn on for itself: the set-up
 shows the system prompt the first time, opens System Settings at Input
 Monitoring after that, and carries on once it's allowed. Under `npm run dev`
