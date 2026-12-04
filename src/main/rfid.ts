@@ -57,12 +57,18 @@ export function isRfidError(err: unknown, ...codes: RfidErrorCode[]): err is Rfi
   return err instanceof RfidError && (codes.length === 0 || codes.includes(err.code));
 }
 
+/** macOS's Input Monitoring permission, which keyboard-type readers need. Windows: not_needed. */
+export type InputMonitoring = 'not_needed' | 'granted' | 'denied' | 'unknown';
+
 /** The addon's RFID functions (native/src/addon.cc). */
 export interface RfidAddon {
   rfidListReaders(o?: { wedgeDevices?: string[] }): Promise<CardReader[]>;
   rfidWaitForTap(o: { salt: Buffer; timeoutMs: number; wedgeDevices?: string[] }): Promise<(CardTap & { randomUid: boolean }) | null>;
   rfidCancel(): void;
   rfidIdentifyHidReader(o?: { timeoutMs?: number }): Promise<CardReader | null>;
+  /** Absent in addons built before the permission flow. */
+  rfidInputMonitoring?(): InputMonitoring;
+  rfidRequestInputMonitoring?(): Promise<InputMonitoring>;
 }
 
 export interface TapOptions {
@@ -84,6 +90,10 @@ export interface Rfid {
   tapCard(o: TapOptions): Promise<CardTap>;
   /** Set-up of a keyboard-type reader: resolves the device that types a card number, or null. */
   identifyKeyboardReader(o?: { timeoutMs?: number; signal?: AbortSignal }): Promise<CardReader | null>;
+  /** Whether keyboard-type readers may be read now. */
+  inputMonitoring(): InputMonitoring;
+  /** Shows the system prompt while the answer is unknown. Doesn't wait for the user. */
+  requestInputMonitoring(): Promise<InputMonitoring>;
 }
 
 const HINT = /^[0-9A-F]{4}$/;
@@ -142,6 +152,15 @@ export function createRfid(addon: RfidAddon): Rfid {
     identifyKeyboardReader(o = {}) {
       return withAbort(o.signal, () => addon.rfidIdentifyHidReader({ timeoutMs: o.timeoutMs ?? 30_000 }));
     },
+
+    inputMonitoring() {
+      // An older addon asks inside the set-up itself, as before.
+      return addon.rfidInputMonitoring?.() ?? 'not_needed';
+    },
+
+    async requestInputMonitoring() {
+      return (await addon.rfidRequestInputMonitoring?.()) ?? 'not_needed';
+    },
   };
 }
 
@@ -154,6 +173,8 @@ export const NO_RFID: Rfid = {
   identifyKeyboardReader: async () => {
     throw new RfidError('This version of the agent can’t read ID cards.', 'E_UNSUPPORTED');
   },
+  inputMonitoring: () => 'not_needed',
+  requestInputMonitoring: async () => 'not_needed',
 };
 
 function toRfidError(err: unknown): RfidError {
