@@ -388,6 +388,10 @@ std::vector<Reader> listHidReaders(const std::vector<std::string>& allowed) {
     return out;
 }
 
+// Raw Input needs no permission on Windows.
+InputAccess inputMonitoringAccess() { return InputAccess::NotNeeded; }
+bool requestInputMonitoring() { return true; }
+
 std::optional<Reader> identifyHidReader(Millis timeout, const Cancel& cancel) {
     // Faster than 50 ms per key, all the way to Enter, is a machine, not a person.
     HidListener listener({}, Millis(50));
