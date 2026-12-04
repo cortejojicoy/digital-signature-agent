@@ -60,6 +60,10 @@ const bridge: AgentBridge = {
   // The page hands over a File from a drop, never a path of its own choosing.
   verifyDroppedFile: (file) => ipcRenderer.invoke(IPC.verifyPdf, pathOf(file)),
   openVerifiedPdf: (token) => ipcRenderer.invoke(IPC.openVerifiedPdf, String(token)),
+  getCardReaders: () => ipcRenderer.invoke(IPC.getCardReaders),
+  identifyKeyboardReader: () => ipcRenderer.invoke(IPC.identifyKeyboardReader),
+  cancelIdentifyKeyboardReader: () => ipcRenderer.invoke(IPC.cancelIdentifyKeyboardReader),
+  removeKeyboardReader: (id) => ipcRenderer.invoke(IPC.removeKeyboardReader, String(id)),
   onStatusChanged: (cb) => subscribe(IPC.statusChanged, cb),
   onPairingProgress: (cb) => subscribe(IPC.pairingProgress, cb),
   onPairPrefill: (cb) => subscribe(IPC.pairPrefill, cb),
