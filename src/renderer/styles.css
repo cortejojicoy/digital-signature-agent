@@ -951,6 +951,64 @@ input:disabled {
   text-align: left;
 }
 
+/* ── ID card prompt (rfid-uplb-binding-plan.html) ── */
+
+.tap-icon {
+  width: 64px;
+  height: 64px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  animation: tap-pulse 1.6s ease-in-out infinite;
+}
+
+@keyframes tap-pulse {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 rgba(52, 211, 153, 0.35);
+  }
+  50% {
+    box-shadow: 0 0 0 12px rgba(52, 211, 153, 0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tap-icon {
+    animation: none;
+  }
+}
+
+.reader-status {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.reader-status.reader-missing {
+  color: var(--warn-text);
+}
+
+.reader-list {
+  list-style: none;
+  margin: 10px 0 0;
+  padding: 0;
+}
+
+.reader-list li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 0;
+  border-top: 1px solid var(--divider);
+}
+
+.reader-list .grow {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
 /* ── Confirm ── */
 
 .document-title {
