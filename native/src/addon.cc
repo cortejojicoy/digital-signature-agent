@@ -4,9 +4,15 @@
 // sign() blocks while the Touch ID / Hello prompt is up and must not freeze
 // the Electron main loop. Calls are serialised with one mutex, so at most one
 // OS prompt is shown at a time.
+//
+// RFID calls (rfid-uplb-binding-plan.html) don't take that mutex: a tap can
+// take a minute and the key store has to stay usable meanwhile. They have
+// their own, so only one reader wait runs at a time.
 
 #include <napi.h>
 
+#include <algorithm>
+#include <cctype>
 #include <cstdlib>
 #include <functional>
 #include <memory>
@@ -16,6 +22,7 @@
 
 #include "common/encoding.h"
 #include "keystore.h"
+#include "rfid.h"
 
 namespace {
 
@@ -23,6 +30,8 @@ using ks::Bytes;
 
 std::mutex g_mutex;
 std::unique_ptr<ks::KeyStore> g_store;
+std::mutex g_rfidMutex;
+rfid::Cancel g_rfidCancel;
 
 ks::Backend backendFromEnv() {
     const char* value = std::getenv("KUKUX_KEYSTORE_BACKEND");
@@ -74,21 +83,26 @@ std::string requireKeyId(const Napi::Value& value) {
 }
 
 // Runs `work` on the libuv thread pool; `done` builds the JS result.
+// `keyLock`: hold g_mutex while it runs (every key store call, not RFID).
 class Worker final : public Napi::AsyncWorker {
 public:
     using Work = std::function<void()>;
     using Done = std::function<Napi::Value(Napi::Env)>;
 
-    Worker(Napi::Env env, Work work, Done done)
+    Worker(Napi::Env env, Work work, Done done, bool keyLock = true)
         : Napi::AsyncWorker(env), deferred_(Napi::Promise::Deferred::New(env)),
-          work_(std::move(work)), done_(std::move(done)) {}
+          work_(std::move(work)), done_(std::move(done)), keyLock_(keyLock) {}
 
     Napi::Promise promise() { return deferred_.Promise(); }
 
     void Execute() override {
         try {
-            std::lock_guard<std::mutex> lock(g_mutex);
+            std::unique_lock<std::mutex> lock(g_mutex, std::defer_lock);
+            if (keyLock_) lock.lock();
             work_();
+        } catch (const rfid::RfidError& e) {
+            code_ = "E_READER";
+            SetError(e.what());
         } catch (const ks::Error& e) {
             code_ = e.codeName();
             SetError(e.what());
@@ -110,11 +124,24 @@ private:
     Napi::Promise::Deferred deferred_;
     Work work_;
     Done done_;
+    bool keyLock_;
     std::string code_;
 };
 
 Napi::Value queue(Napi::Env env, Worker::Work work, Worker::Done done) {
     auto* worker = new Worker(env, std::move(work), std::move(done));
+    Napi::Promise promise = worker->promise();
+    worker->Queue();
+    return promise;
+}
+
+// RFID work: g_rfidMutex instead of the key store's g_mutex.
+Napi::Value queueRfid(Napi::Env env, Worker::Work work, Worker::Done done) {
+    auto locked = [work = std::move(work)] {
+        std::lock_guard<std::mutex> lock(g_rfidMutex);
+        work();
+    };
+    auto* worker = new Worker(env, std::move(locked), std::move(done), /*keyLock=*/false);
     Napi::Promise promise = worker->promise();
     worker->Queue();
     return promise;
@@ -386,6 +413,228 @@ Napi::Value ProbeExportable(const Napi::CallbackInfo& info) {
         [result](Napi::Env env) -> Napi::Value { return Napi::Boolean::New(env, *result); });
 }
 
+
+// ── RFID card readers (rfid-uplb-binding-plan.html) ──
+//
+// The raw card UID never reaches JS: it is hashed with the server's salt on
+// the worker thread and wiped there. JS gets the digest, a 4-character hint
+// derived from the digest, and the reader's name.
+
+// KUKUX_RFID_FAKE_UID=<hex>: a simulated reader that taps that UID, for
+// development without hardware. Like KUKUX_KEYSTORE_BACKEND, never set in
+// packaged builds.
+std::optional<rfid::Bytes> fakeUidFromEnv() {
+    const char* value = std::getenv("KUKUX_RFID_FAKE_UID");
+    if (!value || !*value) return std::nullopt;
+    std::string hex(value);
+    if (hex.size() % 2 != 0 || hex.size() > 20) return std::nullopt;
+    rfid::Bytes uid;
+    for (size_t i = 0; i < hex.size(); i += 2) {
+        auto nibble = [](char c) -> int {
+            if (c >= '0' && c <= '9') return c - '0';
+            if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+            if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+            return -1;
+        };
+        const int hi = nibble(hex[i]), lo = nibble(hex[i + 1]);
+        if (hi < 0 || lo < 0) return std::nullopt;
+        uid.push_back(static_cast<uint8_t>((hi << 4) | lo));
+    }
+    return uid;
+}
+
+const char* transportName(rfid::Transport t) { return t == rfid::Transport::Pcsc ? "pcsc" : "hid_wedge"; }
+
+rfid::Bytes requireBuffer(const Napi::Value& value, const char* name, size_t min, size_t max) {
+    if (!value.IsBuffer()) throw Napi::TypeError::New(value.Env(), std::string(name) + " must be a Buffer");
+    auto buf = value.As<Napi::Buffer<uint8_t>>();
+    if (buf.Length() < min || buf.Length() > max) {
+        throw Napi::TypeError::New(value.Env(), std::string(name) + " must be " + std::to_string(min) + " to " +
+                                                    std::to_string(max) + " bytes");
+    }
+    return rfid::Bytes(buf.Data(), buf.Data() + buf.Length());
+}
+
+// "vid:pid" ids of keyboard-type readers the user set up. Absent: none.
+std::vector<std::string> requireWedgeDevices(const Napi::Value& value) {
+    std::vector<std::string> out;
+    if (value.IsUndefined() || value.IsNull()) return out;
+    if (!value.IsArray()) throw Napi::TypeError::New(value.Env(), "wedgeDevices must be an array");
+    auto list = value.As<Napi::Array>();
+    if (list.Length() > 8) throw Napi::TypeError::New(value.Env(), "at most 8 wedgeDevices");
+    for (uint32_t i = 0; i < list.Length(); i++) {
+        Napi::Value item = list.Get(i);
+        uint16_t vid = 0, pid = 0;
+        if (!item.IsString() || !rfid::parseVidPid(item.As<Napi::String>().Utf8Value(), vid, pid)) {
+            throw Napi::TypeError::New(value.Env(), "wedgeDevices entries must look like \"ffff:0035\"");
+        }
+        out.push_back(item.As<Napi::String>().Utf8Value());
+    }
+    return out;
+}
+
+Napi::Object readerToJs(Napi::Env env, const rfid::Reader& r) {
+    Napi::Object o = Napi::Object::New(env);
+    o.Set("id", r.id);
+    o.Set("name", r.name);
+    o.Set("transport", transportName(r.transport));
+    return o;
+}
+
+// rfidListReaders({ wedgeDevices? }) → Promise<{ id, name, transport }[]>
+Napi::Value RfidListReaders(const Napi::CallbackInfo& info) {
+    Napi::Env env = info.Env();
+    std::vector<std::string> wedge;
+    if (info.Length() > 0 && info[0].IsObject()) wedge = requireWedgeDevices(info[0].As<Napi::Object>().Get("wedgeDevices"));
+    auto result = std::make_shared<std::vector<rfid::Reader>>();
+    // Listing doesn't wait, so it doesn't queue behind a tap (no g_rfidMutex).
+    auto* worker = new Worker(
+        env,
+        [wedge, result] {
+            if (auto uid = fakeUidFromEnv()) {
+                *result = rfid::makeFakeBackend(*uid)->list();
+                return;
+            }
+            *result = rfid::makePcscBackend()->list();
+            for (auto& r : rfid::listHidReaders(wedge)) result->push_back(r);
+        },
+        [result](Napi::Env env) -> Napi::Value {
+            Napi::Array out = Napi::Array::New(env, result->size());
+            for (size_t i = 0; i < result->size(); i++) out.Set(i, readerToJs(env, (*result)[i]));
+            return out;
+        },
+        /*keyLock=*/false);
+    Napi::Promise promise = worker->promise();
+    worker->Queue();
+    return promise;
+}
+
+struct TapResult {
+    std::string digest;
+    rfid::Reader reader;
+    rfid::CardType type = rfid::CardType::Unknown;
+    bool randomUid = false;
+};
+
+// rfidWaitForTap({ salt: Buffer, timeoutMs, wedgeDevices? })
+//   → Promise<{ digest, hint, reader, transport, cardType, randomUid } | null>
+// null: timed out or cancelled (rfidCancel). E_READER: a reader problem.
+Napi::Value RfidWaitForTap(const Napi::CallbackInfo& info) {
+    Napi::Env env = info.Env();
+    if (!info[0].IsObject()) throw Napi::TypeError::New(env, "rfidWaitForTap expects an options object");
+    Napi::Object o = info[0].As<Napi::Object>();
+    auto salt = std::make_shared<rfid::Bytes>(requireBuffer(o.Get("salt"), "salt", 16, 64));
+    if (!o.Get("timeoutMs").IsNumber()) throw Napi::TypeError::New(env, "timeoutMs must be a number");
+    const auto timeout = rfid::Millis(std::clamp<int64_t>(o.Get("timeoutMs").As<Napi::Number>().Int64Value(), 1000, 300000));
+    auto wedge = requireWedgeDevices(o.Get("wedgeDevices"));
+    auto result = std::make_shared<std::optional<TapResult>>();
+
+    return queueRfid(
+        env,
+        [salt, timeout, wedge, result] {
+            g_rfidCancel.reset();
+            std::vector<std::unique_ptr<rfid::ReaderBackend>> backends;
+            if (auto uid = fakeUidFromEnv()) {
+                backends.push_back(rfid::makeFakeBackend(*uid));
+            } else {
+                backends.push_back(rfid::makePcscBackend());
+                backends.push_back(rfid::makeHidWedgeBackend(wedge));
+            }
+            std::vector<rfid::ReaderBackend*> raw;
+            for (auto& b : backends) raw.push_back(b.get());
+
+            auto tap = rfid::waitForTap(raw, timeout, g_rfidCancel);
+            if (!tap) return;
+            struct Wipe {
+                rfid::Bytes& uid;
+                ~Wipe() { ks::secureZero(uid); }  // the raw UID ends here
+            } wipe{tap->uid};
+            TapResult r;
+            r.digest = rfid::cardDigest(*salt, tap->uid);
+            r.reader = tap->reader;
+            r.type = tap->type;
+            r.randomUid = tap->randomUid;
+            *result = std::move(r);
+        },
+        [result](Napi::Env env) -> Napi::Value {
+            if (!*result) return env.Null();
+            const TapResult& r = **result;
+            std::string hint = r.digest.substr(0, 4);
+            std::transform(hint.begin(), hint.end(), hint.begin(), [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+            Napi::Object out = Napi::Object::New(env);
+            out.Set("digest", r.digest);
+            out.Set("hint", hint);
+            out.Set("reader", r.reader.name);
+            out.Set("transport", transportName(r.reader.transport));
+            out.Set("cardType", rfid::cardTypeName(r.type));
+            out.Set("randomUid", r.randomUid);
+            return out;
+        });
+}
+
+// Ends a pending rfidWaitForTap / rfidIdentifyHidReader, which resolves null.
+Napi::Value RfidCancel(const Napi::CallbackInfo& info) {
+    g_rfidCancel.cancel();
+    return info.Env().Undefined();
+}
+
+// rfidIdentifyHidReader({ timeoutMs }) → Promise<{ id, name, transport } | null>
+// Set-up of a keyboard-type reader: the device that types a card number.
+Napi::Value RfidIdentifyHidReader(const Napi::CallbackInfo& info) {
+    Napi::Env env = info.Env();
+    int64_t ms = 30000;
+    if (info.Length() > 0 && info[0].IsObject() && info[0].As<Napi::Object>().Get("timeoutMs").IsNumber()) {
+        ms = info[0].As<Napi::Object>().Get("timeoutMs").As<Napi::Number>().Int64Value();
+    }
+    const auto timeout = rfid::Millis(std::clamp<int64_t>(ms, 1000, 120000));
+    auto result = std::make_shared<std::optional<rfid::Reader>>();
+    return queueRfid(
+        env,
+        [timeout, result] {
+            g_rfidCancel.reset();
+            *result = rfid::identifyHidReader(timeout, g_rfidCancel);
+        },
+        [result](Napi::Env env) -> Napi::Value {
+            if (!*result) return env.Null();
+            return readerToJs(env, **result);
+        });
+}
+
+// Test hooks: the pure functions behind the digest and ATR classification.
+Napi::Value RfidCardDigestForTest(const Napi::CallbackInfo& info) {
+    Napi::Env env = info.Env();
+    rfid::Bytes salt = requireBuffer(info[0], "salt", 0, 1024);
+    rfid::Bytes uid = requireBuffer(info[1], "uid", 0, 1024);
+    try {
+        return Napi::String::New(env, rfid::cardDigest(salt, uid));
+    } catch (const rfid::RfidError& e) {
+        Napi::Error err = Napi::Error::New(env, e.what());
+        err.Set("code", "E_READER");
+        throw err;
+    }
+}
+
+Napi::Value RfidClassifyAtrForTest(const Napi::CallbackInfo& info) {
+    return Napi::String::New(info.Env(), rfid::cardTypeName(rfid::classifyAtr(requireBuffer(info[0], "atr", 0, 64))));
+}
+
+// keys: [[char, msSinceStart], ...] → the bursts KeyBurst completes, with `maxGapMs`.
+Napi::Value RfidKeyBurstForTest(const Napi::CallbackInfo& info) {
+    Napi::Env env = info.Env();
+    if (!info[0].IsArray() || !info[1].IsNumber()) throw Napi::TypeError::New(env, "expected (keys, maxGapMs)");
+    rfid::KeyBurst burst(rfid::Millis(info[1].As<Napi::Number>().Int64Value()));
+    auto keys = info[0].As<Napi::Array>();
+    Napi::Array out = Napi::Array::New(env);
+    const auto start = std::chrono::steady_clock::time_point{};
+    for (uint32_t i = 0; i < keys.Length(); i++) {
+        auto pair = keys.Get(i).As<Napi::Array>();
+        std::string c = pair.Get(uint32_t(0)).As<Napi::String>().Utf8Value();
+        auto at = start + rfid::Millis(pair.Get(uint32_t(1)).As<Napi::Number>().Int64Value());
+        if (auto done = burst.key(c.empty() ? '\0' : c[0], at)) out.Set(out.Length(), *done);
+    }
+    return out;
+}
+
 Napi::Object Init(Napi::Env env, Napi::Object exports) {
     exports.Set("capabilities", Napi::Function::New(env, Capabilities));
     exports.Set("createKey", Napi::Function::New(env, CreateKey));
@@ -402,6 +651,13 @@ Napi::Object Init(Napi::Env env, Napi::Object exports) {
     exports.Set("sealData", Napi::Function::New(env, SealData));
     exports.Set("openData", Napi::Function::New(env, OpenData));
     exports.Set("_probeExportable", Napi::Function::New(env, ProbeExportable));
+    exports.Set("rfidListReaders", Napi::Function::New(env, RfidListReaders));
+    exports.Set("rfidWaitForTap", Napi::Function::New(env, RfidWaitForTap));
+    exports.Set("rfidCancel", Napi::Function::New(env, RfidCancel));
+    exports.Set("rfidIdentifyHidReader", Napi::Function::New(env, RfidIdentifyHidReader));
+    exports.Set("_rfidCardDigest", Napi::Function::New(env, RfidCardDigestForTest));
+    exports.Set("_rfidClassifyAtr", Napi::Function::New(env, RfidClassifyAtrForTest));
+    exports.Set("_rfidKeyBurst", Napi::Function::New(env, RfidKeyBurstForTest));
     return exports;
 }
 
