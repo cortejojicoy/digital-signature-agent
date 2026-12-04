@@ -296,6 +296,40 @@ std::vector<Reader> listHidReaders(const std::vector<std::string>& allowed) {
     return out;
 }
 
+std::vector<Reader> listHidKeyboards() {
+    std::vector<Reader> out;
+    @autoreleasepool {
+        IOHIDManagerRef manager = IOHIDManagerCreate(kCFAllocatorDefault, kIOHIDOptionsTypeNone);
+        NSDictionary* keyboards = @{@kIOHIDDeviceUsagePageKey: @(kHIDPage_GenericDesktop), @kIOHIDDeviceUsageKey: @(kHIDUsage_GD_Keyboard)};
+        IOHIDManagerSetDeviceMatching(manager, (__bridge CFDictionaryRef)keyboards);
+        CFSetRef devices = IOHIDManagerCopyDevices(manager);
+        if (devices) {
+            const CFIndex count = CFSetGetCount(devices);
+            std::vector<const void*> refs(static_cast<size_t>(count));
+            CFSetGetValues(devices, refs.data());
+            for (const void* ref : refs) {
+                auto device = static_cast<IOHIDDeviceRef>(const_cast<void*>(ref));
+                // Card readers are USB devices; the built-in keyboard (SPI) and Bluetooth ones aren't.
+                if (stringProperty(device, CFSTR(kIOHIDTransportKey)) != "USB") continue;
+                const int vid = intProperty(device, CFSTR(kIOHIDVendorIDKey));
+                const int pid = intProperty(device, CFSTR(kIOHIDProductIDKey));
+                if (vid == 0 && pid == 0) continue;
+                Reader r;
+                r.id = formatVidPid(static_cast<uint16_t>(vid), static_cast<uint16_t>(pid));
+                r.name = stringProperty(device, CFSTR(kIOHIDProductKey));
+                if (r.name.empty()) r.name = "Keyboard-type reader (" + r.id + ")";
+                r.transport = Transport::HidWedge;
+                bool seen = false;
+                for (auto& o : out) seen = seen || o.id == r.id;
+                if (!seen) out.push_back(r);
+            }
+            CFRelease(devices);
+        }
+        CFRelease(manager);
+    }
+    return out;
+}
+
 InputAccess inputMonitoringAccess() {
     switch (IOHIDCheckAccess(kIOHIDRequestTypeListenEvent)) {
         case kIOHIDAccessTypeGranted: return InputAccess::Granted;
