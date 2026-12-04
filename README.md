@@ -67,15 +67,36 @@ signature changes with every build, so otherwise macOS would ask for a password
 after each update. Tokens are sealed to the Secure Enclave instead (ECDH +
 AES-GCM).
 
+### ID cards (RFID)
+
+An app can bind a signature to the holder's ID card, such as a UPLB ID, and
+then ask for the card on every signing. After **Approve**, the confirm window
+says *Tap your UPLB ID*. The card's number never leaves the native module: it
+is hashed with the app's salt, and the hash is signed together with the
+document by the same Touch ID / Windows Hello approval. Smart-card (PC/SC)
+readers such as the ACS ACR122U work without set-up. Readers that type the
+card number like a keyboard must be set up under **ID card reader** in the
+main window, and apps can refuse them. Design, threat model and server
+checks: [rfid-uplb-binding-plan.html](rfid-uplb-binding-plan.html).
+
+To learn what chip a card carries, and whether its number stays the same
+between taps, run `npm run build:probe && native/build/rfid-probe` (macOS)
+with a reader plugged in. It prints the number's length, never the number.
+
 ## Layout
 
 ```
 native/                  keystore.node (N-API, C++ / Objective-C++)
   include/keystore.h     platform-neutral interface (§4.1)
   src/addon.cc           async N-API binding (§4.2)
-  src/common/            SPKI wrapping, raw→DER ECDSA, salted hardware hash
-  src/mac/               Secure Enclave (keychain + CryptoKit/Swift), device info (§5)
-  src/win/               Windows Hello, TPM + software CNG, device info (§6)
+  include/rfid.h         ID card reader interface
+  src/common/            SPKI wrapping, raw→DER ECDSA, salted hardware hash,
+                         PC/SC card reader, card digest
+  tools/rfid-probe.cc    stand-alone CLI: what chip is on this card?
+  src/mac/               Secure Enclave (keychain + CryptoKit/Swift), device info (§5),
+                         keyboard-type card readers (IOHIDManager)
+  src/win/               Windows Hello, TPM + software CNG, device info (§6),
+                         keyboard-type card readers (Raw Input)
   test/                  native tests (node --test)
 src/main/                Electron main process
   agent.ts               composes everything below
@@ -83,7 +104,8 @@ src/main/                Electron main process
   canonical.ts           proof messages (shared vectors with PHP)
   protocol.ts            kukuxsign:// link parsing
   api.ts                 HTTPS client: pinned origin, bearer + X-Agent-Proof
-  pairing.ts, jobs.ts    §8.1 and §8.3 flows
+  pairing.ts, jobs.ts    §8.1 and §8.3 flows; jobs.ts also waits for the ID card
+  rfid.ts                typed card reader wrapper
   store.ts               servers.json + tokens (safeStorage, or SE-sealed on free macOS)
   build-info.ts          free vs signed build flags
   verify/                Verify a PDF: pdfSignature (mirrors the package's verify JS), lookup + CA pins, verifier
@@ -123,6 +145,12 @@ open the returned `kukuxsign://job/…` link. To try the hub flows, add
 `"requesting_app":"performance"` or `"purpose":"transfer","transfer":{…}` to
 the job, or start a sign-in with `curl -X POST <origin>/__dev/logins` and open
 its `kukuxsign://login/…` link.
+
+To try ID cards, create a job with `"purpose":"bind_card"` to bind one, then
+jobs with `"require_card":true`. Without a reader, start the agent with
+`KUKUX_RFID_FAKE_UID=04a22b5a1c3d80 npm run dev`: a simulated reader taps
+that card 300 ms after the window asks. `npm run mock-server -- --allow-hid-wedge`
+also accepts keyboard-type readers.
 
 To try a software certificate, start the mock server with
 `npm run mock-server -- --certificates`: it trusts the Philippine Root CA - G2
@@ -175,6 +203,7 @@ Environment switches:
 | `KUKUX_KEYSTORE_BACKEND=software` | Force software keys (CI) |
 | `KUKUX_KEYSTORE_DEBUG=1` | Log why hardware key creation fell back (macOS) |
 | `KUKUX_BIOMETRY_ONLY=1` | macOS: require biometrics (`BiometryCurrentSet`) instead of biometrics-or-password |
+| `KUKUX_RFID_FAKE_UID=<hex>` | A simulated card reader that taps this card number (development only) |
 
 ## Release builds
 
