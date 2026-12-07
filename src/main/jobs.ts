@@ -5,18 +5,21 @@
 //
 // The job's content comes from the server, never from the link, and it must
 // belong to the user this machine was paired for. A login link claims a
-// `login` job instead, then runs the same confirm, sign and complete.
-import type { AgentApi, AgentJob, CardProof, Credentials } from './api';
+// `login` job instead, then runs the same confirm, sign and complete. "Open in
+// browser" asks the server for a `web_session` job (no link), signs it, and
+// gets back the single-use link the browser opens.
+import type { AgentApi, AgentJob, CardProof, Credentials, JobCompletion } from './api';
 import { ApiError } from './api';
 import { boundPayloadHash, canonicalMessage } from './canonical';
 import { CertificateError } from './certificates';
 import { isKeyStoreError, type KeyStore } from './keystore';
 import { isUuid, type JobLink, type LoginLink } from './protocol';
 import { cardLabel, cardRequirementProblem, isRfidError, NO_RFID, type CardTap, type Rfid, type RfidErrorCode } from './rfid';
-import type { PairedServer, Store } from './store';
+import { keySourceOf, type PairedServer, type Store } from './store';
 
 export type JobOutcome =
-  | { result: 'completed'; jobId: string }
+  /** `handoffUrl`: a `web_session` job's link for the browser, as the server sent it (Agent checks it). */
+  | { result: 'completed'; jobId: string; handoffUrl?: string }
   | { result: 'rejected'; jobId: string; reason: string }
   | { result: 'ignored'; reason: string }
   | { result: 'failed'; jobId: string; error: string; code?: string };
@@ -112,6 +115,16 @@ export class JobRunner {
     return this.enqueue(link.challengeId, () => this.runLogin(link));
   }
 
+  /**
+   * "Open in browser" (package docs/hub/sessions.md): the user asked for it
+   * in this app, so there is no confirm window for a platform key. The OS
+   * prompt (Touch ID / Hello) is the approval. A certificate pairing still
+   * opens the window, for its password. One at a time per app.
+   */
+  handleWebSession(server: PairedServer): Promise<JobOutcome> {
+    return this.enqueue(`web_session:${server.id}`, () => this.runWebSession(server));
+  }
+
   private enqueue(id: string, task: () => Promise<JobOutcome>): Promise<JobOutcome> {
     if (this.active.has(id)) return Promise.resolve({ result: 'ignored', reason: 'already in progress' });
     this.active.add(id);
@@ -169,7 +182,35 @@ export class JobRunner {
     return this.confirmAndSign(api, creds, job, server);
   }
 
-  private async confirmAndSign(api: AgentApi, creds: Credentials, job: AgentJob, server: PairedServer): Promise<JobOutcome> {
+  private async runWebSession(server: PairedServer): Promise<JobOutcome> {
+    const id = `web_session:${server.id}`;
+    let job: AgentJob;
+    let api: AgentApi;
+    let creds: Credentials;
+    try {
+      api = this.deps.apiFor(server);
+      creds = this.deps.credentialsFor(server);
+      job = await api.openWebSession(creds);
+    } catch (err) {
+      if (err instanceof ApiError && err.unauthorized) this.deps.onUnauthorized?.(server);
+      return failure(id, err);
+    }
+
+    const problem = validateWebSession(job, server);
+    if (problem) {
+      if (isUuid(job?.uuid)) await api.rejectJob(creds, job.uuid, 'invalid_job').catch(() => {});
+      return { result: 'failed', jobId: id, error: problem };
+    }
+    return this.confirmAndSign(api, creds, job, server, { preApproved: keySourceOf(server) !== 'pkcs12' });
+  }
+
+  private async confirmAndSign(
+    api: AgentApi,
+    creds: Credentials,
+    job: AgentJob,
+    server: PairedServer,
+    opts: { preApproved?: boolean } = {},
+  ): Promise<JobOutcome> {
     const sign =
       this.deps.signIdentity ??
       ((s: PairedServer, m: Buffer, r: string, w?: Buffer) => this.deps.keystore.sign(s.identityKeyId, m, r, w));
@@ -177,8 +218,10 @@ export class JobRunner {
     let retry: RetryReason | undefined;
     // Read once, after the first Approve; a certificate password retry reuses it.
     let card: CardTap | undefined;
+    let preApproved = opts.preApproved === true;
     for (;;) {
-      const answer = await this.deps.confirm({ job, server }, retry);
+      const answer = preApproved ? true : await this.deps.confirm({ job, server }, retry);
+      preApproved = false;
       const approval = typeof answer === 'boolean' ? { approved: answer } : answer;
       if (!approval.approved) {
         await api.rejectJob(creds, job.uuid, 'declined').catch(() => {});
@@ -215,12 +258,14 @@ export class JobRunner {
     }
 
     const cardProof: CardProof | undefined = card && { digest: card.digest, transport: card.transport, card_type: card.cardType };
+    let completion: JobCompletion;
     try {
-      await api.completeJob(creds, job.uuid, signature.toString('base64'), cardProof);
+      completion = await api.completeJob(creds, job.uuid, signature.toString('base64'), cardProof);
     } catch (err) {
       return failure(job.uuid, err);
     }
-    return { result: 'completed', jobId: job.uuid };
+    const handoffUrl = job.purpose === 'web_session' ? completion?.handoff_url : undefined;
+    return typeof handoffUrl === 'string' ? { result: 'completed', jobId: job.uuid, handoffUrl } : { result: 'completed', jobId: job.uuid };
   }
 
   /**
@@ -288,6 +333,7 @@ const NOT_PAIRED =
 function promptReason(job: AgentJob, server: PairedServer, certificateName?: string, card?: CardTap): string {
   if (job.purpose === 'bind_card') return `bind your ${cardLabel(job.rfid)} (card ${card?.hint ?? '?'}) to your signature on ${server.name}`;
   if (job.purpose === 'login') return `sign in to ${server.name} (code ${job.login!.match_code})`;
+  if (job.purpose === 'web_session') return `open ${server.name} in your browser`;
   if (job.purpose === 'transfer') return `move ${job.transfer!.name}'s signature to ${job.transfer!.device}`;
   if (certificateName) return `sign "${job.document.title}" with your certificate (${certificateName})`;
   return `sign "${job.document.title}" as ${job.signer.name}`;
@@ -320,6 +366,19 @@ export function validateLogin(job: AgentJob, server: PairedServer): string | nul
   const login = job.login;
   if (typeof login?.match_code !== 'string' || !MATCH_CODE.test(login.match_code)) return 'the sign-in has no valid match code';
   if (!isOptionalText(login.browser) || !isOptionalText(login.ip)) return 'the sign-in has an invalid browser or address';
+  return commonProblem(job);
+}
+
+/**
+ * The job "Open in browser" asked for. Like a sign-in, its id comes from the
+ * server; it must be for this computer's own user.
+ */
+export function validateWebSession(job: AgentJob, server: PairedServer): string | null {
+  if (!job || typeof job !== 'object') return 'the server sent an invalid request';
+  if (!isUuid(job.uuid)) return 'the server sent an invalid request id';
+  if (job.purpose !== 'web_session') return `unsupported purpose: ${String(job.purpose)}`;
+  if (String(job.user_id) !== server.userId) return 'the request belongs to a different user';
+  if (!isText(job.document?.title) || !isOptionalText(job.signer?.name)) return 'the request is missing its title';
   return commonProblem(job);
 }
 

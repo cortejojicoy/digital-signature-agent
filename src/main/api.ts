@@ -154,6 +154,47 @@ export interface AgentStatus {
   user: { id: string; name: string };
   /** The same account's other active signing devices (§7.4). Older servers omit it. */
   other_devices?: OtherDevice[];
+  /** What this server offers beyond the basics. Older servers and standalone apps omit it. */
+  features?: { web_sessions?: boolean };
+}
+
+/**
+ * A browser session at the hub that this computer started
+ * (agent-hub-session-kafka-plan.html; package docs/hub/sessions.md).
+ * Display only: ending one goes through endSessions.
+ */
+export interface WebSession {
+  sid: string;
+  browser: string | null;
+  ip: string | null;
+  created_via: string;
+  created_at: string | null;
+  last_seen_at: string | null;
+  expires_at: string | null;
+}
+
+/** Where to hear about this computer's sessions as they change (Pusher protocol, e.g. Reverb). */
+export interface LiveUpdates {
+  protocol: 'pusher';
+  key: string;
+  host: string;
+  port: number | null;
+  scheme: string;
+  channel: string;
+  event: string;
+}
+
+export interface WebSessionList {
+  sessions: WebSession[];
+  /** null when the server doesn't broadcast: poll instead. */
+  live_updates: LiveUpdates | null;
+}
+
+/** What completing a job returns. A `web_session` job adds the link to open in the browser. */
+export interface JobCompletion {
+  status: string;
+  handoff_url?: string;
+  handoff_expires_at?: string;
 }
 
 export class ApiError extends Error {
@@ -244,7 +285,7 @@ export class AgentApi {
   }
 
   /** `card`: only for a job that needs one; its proof then covers the card digest. */
-  completeJob(creds: Credentials, jobId: string, proof: string, card?: CardProof): Promise<{ status: string }> {
+  completeJob(creds: Credentials, jobId: string, proof: string, card?: CardProof): Promise<JobCompletion> {
     const body = card ? { proof, card } : { proof };
     return this.request('POST', `${BASE}/jobs/${encodeURIComponent(jobId)}/complete`, body, creds);
   }
@@ -261,6 +302,32 @@ export class AgentApi {
   /** Revokes this device's token on the server. */
   unpair(creds: Credentials): Promise<void> {
     return this.request('DELETE', `${BASE}/device`, undefined, creds);
+  }
+
+  // ── Web sessions (hub only; package docs/hub/sessions.md) ──
+
+  /**
+   * "Open in browser": the server creates a `web_session` job, already claimed
+   * by this computer. Completing it returns a single-use `handoff_url`.
+   */
+  openWebSession(creds: Credentials): Promise<AgentJob> {
+    return this.request('POST', `${BASE}/web-sessions`, undefined, creds);
+  }
+
+  /** The browser sessions this computer started that are still live. */
+  listSessions(creds: Credentials): Promise<WebSessionList> {
+    return this.request('GET', `${BASE}/sessions`, undefined, creds);
+  }
+
+  /** Signs out one browser, or (no sid) every browser this computer signed in. */
+  endSessions(creds: Credentials, sid?: string): Promise<{ ended: number }> {
+    const path = sid === undefined ? `${BASE}/sessions` : `${BASE}/sessions/${encodeURIComponent(sid)}`;
+    return this.request('DELETE', path, undefined, creds);
+  }
+
+  /** Signs a Pusher-protocol subscription to this computer's private channel. */
+  authorizeChannel(creds: Credentials, socketId: string, channelName: string): Promise<{ auth: string }> {
+    return this.request('POST', `${BASE}/broadcasting/auth`, { socket_id: socketId, channel_name: channelName }, creds);
   }
 
   private async request<T>(method: string, path: string, payload?: unknown, creds?: Credentials): Promise<T> {
