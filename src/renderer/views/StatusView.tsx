@@ -523,7 +523,7 @@ function Header({ status, onChanged }: { status: Status; onChanged: () => void }
         <Icon name="shield" size={22} />
       </div>
       <div className="grow">
-        <h1 className="app-title">Kukux Sign Agent</h1>
+        <h1 className="app-title">UPLB Signature</h1>
         <div className="version-line" aria-live="polite">
           <button type="button" className="link-btn" title="About this app" onClick={() => setShowAbout(true)}>
             v{status.version}

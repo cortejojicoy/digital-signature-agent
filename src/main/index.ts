@@ -342,7 +342,7 @@ function main(): void {
       resizable: false,
       maximizable: false,
       fullscreenable: false,
-      title: 'Kukux Sign Agent',
+      title: 'UPLB Signature',
       show: false,
       webPreferences: secureWebPreferences(),
     });
@@ -531,7 +531,7 @@ function main(): void {
     const icon = nativeImage.createFromPath(path.join(APP_ROOT, 'build', 'tray', 'trayTemplate.png'));
     icon.setTemplateImage(true);
     tray = new Tray(icon);
-    tray.setToolTip('Kukux Sign Agent');
+    tray.setToolTip('UPLB Signature');
     const rebuild = () => {
       tray?.setContextMenu(
         Menu.buildFromTemplate([
