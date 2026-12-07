@@ -415,6 +415,16 @@ function browsersWord(n: number): string {
   return n === 1 ? '1 browser' : `${n} browsers`;
 }
 
+/** "Chrome, Safari": the browser names (before " on <OS>"), each once. */
+export function browserNames(sessions: { browser?: string | null }[]): string {
+  const names = new Set<string>();
+  for (const session of sessions) {
+    const name = (session.browser ?? '').split(' on ')[0].trim();
+    if (name) names.add(name);
+  }
+  return [...names].join(', ');
+}
+
 function AppItem({
   server: s,
   otherStorage,
@@ -471,7 +481,10 @@ function AppItem({
         )}
         {browsers > 0 && (
           <details className="sessions">
-            <summary>Signed in on {browsersWord(browsers)}</summary>
+            <summary>
+              Signed in on {browsersWord(browsers)}
+              {browserNames(s.sessions) ? ` · ${browserNames(s.sessions)}` : ''}
+            </summary>
             <ul>
               {s.sessions.map((b) => (
                 <li key={b.sid}>
