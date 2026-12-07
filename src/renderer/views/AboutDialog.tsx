@@ -42,7 +42,7 @@ export function AboutDialog({ version, platform, capabilities, update, developer
             <Icon name="shield" size={22} />
           </div>
           <div className="grow dialog-header">
-            <h2 id="about-title">Kukux Sign Agent</h2>
+            <h2 id="about-title">UPLB Signature</h2>
             <div className="sub">Version {version}</div>
           </div>
           <IconButton icon="x" label="Close" variant="ghost" onClick={onClose} />
