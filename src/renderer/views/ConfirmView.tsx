@@ -39,6 +39,7 @@ const PURPOSES: Record<string, string> = {
   sign_receipt: 'Sign a document',
   transfer: 'Move your signature',
   bind_card: 'Bind your ID card',
+  web_session: 'Sign in with this computer',
 };
 
 // What the finished states say, per purpose.
@@ -46,6 +47,8 @@ const WORDS = {
   sign: { busy: 'Signing…', done: 'Signed', declined: 'Declined', nothing: 'Nothing was signed.', failed: 'Signing failed' },
   login: { busy: 'Signing in…', done: 'Signed in', declined: 'Denied', nothing: 'Nobody was signed in.', failed: 'Sign-in failed' },
   bind: { busy: 'Binding…', done: 'Card bound', declined: 'Cancelled', nothing: 'No card was bound.', failed: 'Binding failed' },
+  // "Open in browser" (certificate pairings only: a platform key goes straight to Touch ID / Hello).
+  open: { busy: 'Opening…', done: 'Opened in your browser', declined: 'Cancelled', nothing: 'Nothing was opened.', failed: 'Could not open' },
 };
 
 // Confirm window for each job (desktop-agent-plan.md §7.4). This is UX: the
@@ -80,7 +83,8 @@ export function ConfirmView({ jobId }: { jobId: string }) {
   if (job === null) return <ResultView tone="neutral" title="Request expired" sub="Start again in the web app." />;
 
   const platform = currentPlatform();
-  const words = job.login ? WORDS.login : job.card?.bind ? WORDS.bind : WORDS.sign;
+  const opening = job.purpose === 'web_session';
+  const words = job.login ? WORDS.login : opening ? WORDS.open : job.card?.bind ? WORDS.bind : WORDS.sign;
   const subject = `“${job.login ? job.serverName : job.documentTitle}”`;
 
   if (state) {
@@ -146,7 +150,7 @@ export function ConfirmView({ jobId }: { jobId: string }) {
 
   const header = (
     <AppHeader
-      eyebrow={job.login ? 'Sign-in request' : 'Signing request'}
+      eyebrow={job.login ? 'Sign-in request' : opening ? 'Open in browser' : 'Signing request'}
       name={job.serverName}
       detail={<span className="mono">{displayOrigin(job.origin)}</span>}
     />
@@ -164,7 +168,7 @@ export function ConfirmView({ jobId }: { jobId: string }) {
         disabled={!canApprove}
         onClick={approve}
       >
-        {needsPassword && !job.login ? 'Sign' : 'Approve'}
+        {needsPassword && !job.login && !opening ? 'Sign' : opening ? 'Open' : 'Approve'}
       </Button>
     </div>
   );

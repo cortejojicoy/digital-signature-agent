@@ -44,6 +44,13 @@
       "message": "v1|transfer|dHJhbnNmZXItbm9uY2UtMDEyMzQ1Njc4OWFiY2RlZjA|01HZX3Y8K2M4N6P8Q0R2S4T6V8|f80c24206ea92664aee113fd218099c697d9fcf4d51dda7951f863b3abf45e1c"
     },
     {
+      "purpose": "web_session",
+      "nonce": "d2ViLXNlc3Npb24tbm9uY2UtMDEyMzQ1Njc4OWFiY2Q",
+      "user_id": "42",
+      "payload_hash": "58b8a7c7d9287a7b6e15cf641fca5a30d199f6c17d1d70045a3031a3e7818f5a",
+      "message": "v1|web_session|d2ViLXNlc3Npb24tbm9uY2UtMDEyMzQ1Njc4OWFiY2Q|42|58b8a7c7d9287a7b6e15cf641fca5a30d199f6c17d1d70045a3031a3e7818f5a"
+    },
+    {
       "purpose": "bind_card",
       "nonce": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
       "user_id": "42",

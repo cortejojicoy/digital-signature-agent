@@ -32,11 +32,13 @@ import {
   type CertificateView,
   type CardReadersView,
   type CardReaderView,
+  type EndSessionsResult,
   type IdentifyReaderResult,
   type InputMonitoringView,
   type JobState,
   type JobView,
   type KeyStorageView,
+  type OpenWebSessionResult,
   type PairingPreviewResult,
   type PairingProgressView,
   type SwitchResultView,
@@ -285,6 +287,8 @@ function main(): void {
       },
       onJobOutcome: handleOutcome,
       onServersChanged: broadcastStatus,
+      // Only links Agent.openWebSession checked: https (or Developer mode's http) on the paired origin.
+      openExternal: (url) => shell.openExternal(url),
     });
 
     verifier = new PdfVerifier({
@@ -302,6 +306,17 @@ function main(): void {
     // Device types for older pairings, and revokes left over from an offline unpair.
     void agent.init().catch(() => {});
     setInterval(() => void agent?.retryRevokes().catch(() => {}), 60 * 60_000);
+    // Browser sessions: live updates where the hub broadcasts them; this catches up either way.
+    void agent.refreshOtherDevices(true).catch(() => {});
+    setInterval(
+      () =>
+        void agent
+          ?.refreshSessions()
+          .then((changed) => changed && broadcastStatus())
+          .catch(() => {}),
+      5 * 60_000,
+    );
+    app.on('before-quit', () => agent?.stopLiveUpdates());
     createTray();
     startUpdater(broadcastUpdate);
 
@@ -379,7 +394,12 @@ function main(): void {
         maximizable: false,
         fullscreenable: false,
         alwaysOnTop: true,
-        title: request.job.purpose === 'login' ? 'Confirm sign-in' : 'Confirm signing',
+        title:
+          request.job.purpose === 'login'
+            ? 'Confirm sign-in'
+            : request.job.purpose === 'web_session'
+              ? 'Open in browser'
+              : 'Confirm signing',
         show: false,
         webPreferences: secureWebPreferences(),
       });
@@ -1006,6 +1026,34 @@ function main(): void {
     handle(IPC.restartAgent, () => {
       app.relaunch();
       app.exit(0);
+    });
+    handle(IPC.openWebSession, async (serverId: unknown): Promise<OpenWebSessionResult> => {
+      const outcome = await agent!.openWebSession(String(serverId));
+      // A certificate pairing approved in the confirm window: show the result there too.
+      if (outcome.result !== 'ignored' && confirms.has(outcome.jobId)) handleOutcome(outcome);
+      // The browser signs in once it opens the link: read the list again shortly after.
+      if (outcome.result === 'completed') {
+        setTimeout(
+          () =>
+            void agent
+              ?.refreshSessions(String(serverId))
+              .then((changed) => changed && broadcastStatus())
+              .catch(() => {}),
+          5_000,
+        );
+        return { ok: true };
+      }
+      if (outcome.result === 'rejected') return { ok: false, error: 'Cancelled.', declined: true };
+      if (outcome.result === 'ignored') return { ok: false, error: 'Already opening.', code: 'in_progress' };
+      if (outcome.code === 'agent_outdated') void checkForUpdates({ background: true });
+      return { ok: false, error: outcome.error, code: outcome.code };
+    });
+    handle(IPC.endSessions, async (serverId: unknown, sid?: unknown): Promise<EndSessionsResult> => {
+      try {
+        return { ok: true, ended: await agent!.endSessions(String(serverId), typeof sid === 'string' ? sid : undefined) };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
     });
     handle(IPC.removeKeyboardReader, async (id: unknown) => {
       await settings!.update({ wedgeDevices: settings!.get().wedgeDevices.filter((d) => d !== String(id)) });

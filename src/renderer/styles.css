@@ -757,6 +757,29 @@ input:disabled {
   margin-top: 6px;
 }
 
+.app-actions {
+  display: flex;
+  flex: none;
+  gap: 6px;
+}
+
+/* Browsers signed in through this computer (hub only). */
+.app-item details.sessions ul {
+  list-style: none;
+  padding-left: 0;
+}
+
+.app-item details.sessions li {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 2px 0;
+}
+
+.app-item details.sessions .details-actions {
+  margin-top: 6px;
+}
+
 .empty {
   display: flex;
   flex-direction: column;

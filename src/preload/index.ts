@@ -67,6 +67,9 @@ const bridge: AgentBridge = {
   getInputMonitoring: () => ipcRenderer.invoke(IPC.getInputMonitoring),
   allowInputMonitoring: () => ipcRenderer.invoke(IPC.allowInputMonitoring),
   restartAgent: () => ipcRenderer.invoke(IPC.restartAgent),
+  openWebSession: (serverId) => ipcRenderer.invoke(IPC.openWebSession, String(serverId)),
+  endSessions: (serverId, sid) =>
+    ipcRenderer.invoke(IPC.endSessions, String(serverId), typeof sid === 'string' ? sid : undefined),
   onStatusChanged: (cb) => subscribe(IPC.statusChanged, cb),
   onPairingProgress: (cb) => subscribe(IPC.pairingProgress, cb),
   onPairPrefill: (cb) => subscribe(IPC.pairPrefill, cb),

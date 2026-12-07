@@ -3,7 +3,7 @@
 // and a mock server.
 import { X509Certificate } from 'node:crypto';
 
-import { AgentApi, ApiError, type Credentials, type FetchLike } from './api';
+import { AgentApi, ApiError, type Credentials, type FetchLike, type LiveUpdates, type WebSession } from './api';
 import {
   CertificateError,
   certificateErrorFrom,
@@ -27,6 +27,7 @@ import {
   type PairOptions,
 } from './pairing';
 import { normalizeOrigin, normalizeUserCode, parseLink, type OriginPolicy, type PairLink, type PresenceLink } from './protocol';
+import { LiveSessions, type SocketFactory } from './live-sessions';
 import type { Rfid } from './rfid';
 import { keySourceOf, ownedKeyIds, type PairedServer, type PendingRevoke, type Store } from './store';
 
@@ -54,6 +55,21 @@ export interface AgentOptions extends OriginPolicy {
   onCardPrompt?(jobId: string, prompt: CardPrompt | null): void;
   cardSignal?(jobId: string): AbortSignal | undefined;
   cardRestartSignal?(jobId: string): AbortSignal | undefined;
+  /** Opens a checked "Open in browser" link in the default browser (shell.openExternal). */
+  openExternal?(url: string): Promise<void> | void;
+  /** WebSockets for live session updates. Default: the global WebSocket. */
+  socket?: SocketFactory;
+}
+
+/** A browser this computer signed in to at a hub (package docs/hub/sessions.md). */
+export interface WebSessionSummary {
+  sid: string;
+  browser: string;
+  ip: string;
+  /** pairing | agent_login | agent_open */
+  createdVia: string;
+  createdAt: string | null;
+  lastSeenAt: string | null;
 }
 
 export interface ServerSummary {
@@ -72,6 +88,10 @@ export interface ServerSummary {
   keySource: KeySource;
   /** keySource 'pkcs12': the certificate's name, e.g. "Test UP 4". */
   certificateName?: string;
+  /** The server is a hub with browser sessions: "Open" and "Sign out everywhere" work. */
+  webSessions: boolean;
+  /** The browsers this computer signed in to there, as last read. */
+  sessions: WebSessionSummary[];
 }
 
 /** What switchKeyStorage did, by app name (certificate-password-pairing-plan.md §5.2). */
@@ -127,6 +147,10 @@ export class Agent {
   private localType: Promise<DeviceType> | null = null;
   private readonly otherDevices = new Map<string, ServerSummary['otherDevices']>();
   private otherDevicesAt = 0;
+  /** Servers that said `features.web_sessions`, by server id. */
+  private readonly webSessionServers = new Set<string>();
+  private readonly sessionLists = new Map<string, WebSessionSummary[]>();
+  private readonly watchers = new Map<string, LiveSessions>();
 
   constructor(private readonly options: AgentOptions) {
     this.localNetwork = options.allowInsecureLocalNetwork === true;
@@ -222,6 +246,8 @@ export class Agent {
       otherDevices: this.otherDevices.get(s.id) ?? [],
       keySource: keySourceOf(s),
       certificateName: this.certificateOf(s)?.commonName,
+      webSessions: this.webSessionServers.has(s.id),
+      sessions: this.sessionLists.get(s.id) ?? [],
     }));
   }
 
@@ -398,6 +424,13 @@ export class Agent {
         }));
         if (JSON.stringify(others) !== JSON.stringify(this.otherDevices.get(server.id) ?? [])) changed = true;
         this.otherDevices.set(server.id, others);
+        const web = status.features?.web_sessions === true;
+        if (web !== this.webSessionServers.has(server.id)) {
+          changed = true;
+          if (web) this.webSessionServers.add(server.id);
+          else this.dropSessions(server.id);
+        }
+        if (web && (await this.refreshSessions(server.id))) changed = true;
       } catch (err) {
         if (err instanceof ApiError && err.unauthorized) {
           await this.forget(server);
@@ -569,6 +602,109 @@ export class Agent {
     return certificate;
   }
 
+  // ── Browser sessions at a hub (package docs/hub/sessions.md) ──
+
+  /**
+   * "Open in browser": a `web_session` job, approved with Touch ID / Hello,
+   * whose completion gives a single-use link. The link is opened only if it
+   * is on this app's own origin, so a server can't send the browser elsewhere.
+   */
+  async openWebSession(serverId: string): Promise<JobOutcome> {
+    const server = this.options.store.get(serverId);
+    if (!server) return { result: 'failed', jobId: `web_session:${serverId}`, error: 'This app is no longer paired.', code: 'not_paired' };
+    const outcome = await this.jobs.handleWebSession(server);
+    if (outcome.result !== 'completed') return outcome;
+    const url = handoffTarget(server.origin, outcome.handoffUrl);
+    if (!url) {
+      return { result: 'failed', jobId: outcome.jobId, error: `${server.name} sent a link this app won't open.`, code: 'invalid_handoff' };
+    }
+    await this.options.openExternal?.(url);
+    return outcome;
+  }
+
+  /**
+   * Re-reads the browser sessions for one hub, or every hub that has them.
+   * Resolves true when a list changed. Also (re)connects live updates where
+   * the server offers them.
+   */
+  async refreshSessions(serverId?: string): Promise<boolean> {
+    let changed = false;
+    for (const server of this.options.store.list()) {
+      if (serverId !== undefined && server.id !== serverId) continue;
+      if (!this.webSessionServers.has(server.id)) continue;
+      try {
+        const list = await this.apiFor(server.origin).listSessions(this.credentialsFor(server));
+        const sessions = (Array.isArray(list?.sessions) ? list.sessions : []).map(toSessionSummary).filter((x) => x !== null);
+        if (JSON.stringify(sessions) !== JSON.stringify(this.sessionLists.get(server.id) ?? [])) changed = true;
+        this.sessionLists.set(server.id, sessions);
+        this.watch(server, list?.live_updates ?? null);
+      } catch (err) {
+        if (err instanceof ApiError && err.unauthorized) {
+          await this.forget(server);
+          changed = true;
+        }
+      }
+    }
+    return changed;
+  }
+
+  /**
+   * Signs out one browser (`sid`) or every browser this computer signed in to
+   * at that hub. Resolves with how many the server ended.
+   */
+  async endSessions(serverId: string, sid?: string): Promise<number> {
+    const server = this.options.store.get(serverId);
+    if (!server) return 0;
+    let ended: number;
+    try {
+      ended = Number((await this.apiFor(server.origin).endSessions(this.credentialsFor(server), sid)).ended) || 0;
+    } catch (err) {
+      if (err instanceof ApiError && err.unauthorized) await this.forget(server);
+      throw err;
+    }
+    const left = sid === undefined ? [] : (this.sessionLists.get(server.id) ?? []).filter((s) => s.sid !== sid);
+    this.sessionLists.set(server.id, left);
+    this.options.onServersChanged?.();
+    return ended;
+  }
+
+  /** Closes every live-update socket (quitting). */
+  stopLiveUpdates(): void {
+    for (const watcher of this.watchers.values()) watcher.stop();
+    this.watchers.clear();
+  }
+
+  private watch(server: PairedServer, config: LiveUpdates | null): void {
+    const current = this.watchers.get(server.id);
+    if (config && current?.sameAs(config)) return;
+    current?.stop();
+    this.watchers.delete(server.id);
+    if (!config) return;
+    const watcher = new LiveSessions({
+      config,
+      allowInsecure: this.localNetwork,
+      socket: this.options.socket,
+      authorize: async (socketId, channel) => {
+        const live = this.options.store.get(server.id);
+        if (!live) throw new Error('no longer paired');
+        const { auth } = await this.apiFor(live.origin).authorizeChannel(this.credentialsFor(live), socketId, channel);
+        return auth;
+      },
+      onChange: () =>
+        void this.refreshSessions(server.id)
+          .then((changed) => changed && this.options.onServersChanged?.())
+          .catch(() => {}),
+    });
+    if (watcher.start()) this.watchers.set(server.id, watcher);
+  }
+
+  private dropSessions(serverId: string): void {
+    this.webSessionServers.delete(serverId);
+    this.sessionLists.delete(serverId);
+    this.watchers.get(serverId)?.stop();
+    this.watchers.delete(serverId);
+  }
+
   /** Entry point for every kukuxsign:// link. Unknown shapes are dropped. */
   async handleLink(raw: string): Promise<JobOutcome | null> {
     const link = parseLink(raw, this.policy);
@@ -647,6 +783,7 @@ export class Agent {
         );
         await this.options.store.remove(server.id);
         this.otherDevices.delete(server.id);
+        this.dropSessions(server.id);
         await this.pruneCertificates();
         this.options.onServersChanged?.();
         return { status: 'removed_locally' };
@@ -702,9 +839,44 @@ export class Agent {
     await deleteKeys(this.options.keystore, ownedKeyIds(server));
     await this.options.store.remove(server.id);
     this.otherDevices.delete(server.id);
+    this.dropSessions(server.id);
     await this.pruneCertificates();
     this.options.onServersChanged?.();
   }
+}
+
+/**
+ * The "Open in browser" link, if it is one to open: on the paired origin
+ * exactly (scheme, host and port), with no credentials in it. Anything else
+ * is refused: a link from the server must never take the browser elsewhere.
+ */
+export function handoffTarget(origin: string, raw: unknown): string | null {
+  if (typeof raw !== 'string' || raw.length > 2048) return null;
+  let url: URL;
+  let expected: URL;
+  try {
+    url = new URL(raw);
+    expected = new URL(origin);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') return null;
+  if (url.origin !== expected.origin || url.username || url.password) return null;
+  return url.toString();
+}
+
+function toSessionSummary(s: WebSession): WebSessionSummary | null {
+  if (!s || typeof s.sid !== 'string' || !/^hs_[0-9A-Za-z]{26}$/.test(s.sid)) return null;
+  const text = (v: unknown, max = 120) => (typeof v === 'string' ? v.slice(0, max) : '');
+  const time = (v: unknown) => (typeof v === 'string' && v.length <= 40 ? v : null);
+  return {
+    sid: s.sid,
+    browser: text(s.browser),
+    ip: text(s.ip, 45),
+    createdVia: text(s.created_via, 20),
+    createdAt: time(s.created_at),
+    lastSeenAt: time(s.last_seen_at),
+  };
 }
 
 function hostOf(origin: string): string {

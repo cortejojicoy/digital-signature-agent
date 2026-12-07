@@ -8,6 +8,10 @@ When tagging a release, rename `Unreleased` to the version, e.g.
 
 ## Unreleased
 
+- **Open** next to a paired UPLB Signature hub signs you in there in your browser, after Touch ID or Windows Hello. No code to type, and the link works once, for a minute
+- The browsers this computer signed in to are listed under the app (**Signed in on 2 browsers**), and can be signed out one at a time or with **Sign out everywhere**. The list updates live where the hub supports it
+- Unpairing a hub also signs out the browsers this computer signed in to there, and **Unpair** says so first
+
 - The window no longer scrolls: everything fits, and only the list of paired apps scrolls when it's long
 - **Verify a PDF** and **Card reader** sit side by side at the bottom of the window. Card reader opens its own screen to set up readers
 - **Developer mode** moved to the About dialog (click the version number)

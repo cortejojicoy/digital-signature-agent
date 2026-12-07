@@ -210,6 +210,7 @@ function AppsCard({ status, onPair, onChanged }: { status: Status; onPair: () =>
   // "Keep" on the notice about the other storage's pairings (certificate-password-pairing-plan.md §5.3).
   const [keepMixed, setKeepMixed] = useState(false);
   const unpairing = useUnpair(onChanged);
+  const web = useWebSessions(onChanged);
   // The app whose Unpair was clicked: it asks before anything happens (agent-window-and-unpair-sync-plan.md B5).
   const [confirming, setConfirming] = useState<string | null>(null);
 
@@ -256,6 +257,11 @@ function AppsCard({ status, onPair, onChanged }: { status: Status; onPair: () =>
         {unpairing.note && (
           <Notice tone="info" role="status">
             {unpairing.note}
+          </Notice>
+        )}
+        {web.note && (
+          <Notice tone={web.note.error ? 'warning' : 'info'} role="status">
+            {web.note.text}
           </Notice>
         )}
         {mixed.length > 0 && !keepMixed && (
@@ -310,6 +316,10 @@ function AppsCard({ status, onPair, onChanged }: { status: Status; onPair: () =>
                 offline={unpairing.offline?.serverId === s.id}
                 confirming={confirming === s.id}
                 onUnpair={() => setConfirming(s.id)}
+                opening={web.busy === `open:${s.id}`}
+                signingOut={web.busy?.startsWith(`end:${s.id}`) === true}
+                onOpen={() => void web.open(s)}
+                onSignOut={(sid) => void web.signOut(s, sid)}
                 prompt={
                   unpairing.offline?.serverId === s.id ? (
                     <OfflinePrompt
@@ -323,6 +333,7 @@ function AppsCard({ status, onPair, onChanged }: { status: Status; onPair: () =>
                       <ConfirmUnpair
                         serverName={s.name}
                         userName={s.userName}
+                        browsers={s.webSessions ? s.sessions.length : 0}
                         busy={unpairing.busy === s.id}
                         onKeep={() => setConfirming(null)}
                         onUnpair={() => void unpairing.unpair(s.id, s.name).finally(() => setConfirming(null))}
@@ -365,6 +376,45 @@ function AppsCard({ status, onPair, onChanged }: { status: Status; onPair: () =>
   );
 }
 
+/**
+ * "Open" and "Sign out everywhere" for hubs with browser sessions
+ * (package docs/hub/sessions.md). `busy`: "open:<server>" or "end:<server>[:<sid>]".
+ */
+function useWebSessions(onChanged: () => void) {
+  const [busy, setBusy] = useState<string | null>(null);
+  const [note, setNote] = useState<{ text: string; error: boolean } | null>(null);
+
+  const open = async (s: ServerView) => {
+    setBusy(`open:${s.id}`);
+    setNote(null);
+    try {
+      const result = await window.agent.openWebSession(s.id);
+      if (!result.ok && !result.declined && result.code !== 'in_progress') setNote({ text: result.error, error: true });
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const signOut = async (s: ServerView, sid?: string) => {
+    setBusy(sid ? `end:${s.id}:${sid}` : `end:${s.id}`);
+    setNote(null);
+    try {
+      const result = await window.agent.endSessions(s.id, sid);
+      if (!result.ok) setNote({ text: result.error, error: true });
+      else if (!sid) setNote({ text: `Signed out of ${s.name} in ${browsersWord(result.ended)}.`, error: false });
+    } finally {
+      setBusy(null);
+      onChanged();
+    }
+  };
+
+  return { busy, note, open, signOut };
+}
+
+function browsersWord(n: number): string {
+  return n === 1 ? '1 browser' : `${n} browsers`;
+}
+
 function AppItem({
   server: s,
   otherStorage,
@@ -372,6 +422,10 @@ function AppItem({
   offline,
   confirming,
   onUnpair,
+  opening,
+  signingOut,
+  onOpen,
+  onSignOut,
   prompt,
 }: {
   server: ServerView;
@@ -380,9 +434,15 @@ function AppItem({
   offline: boolean;
   confirming: boolean;
   onUnpair: () => void;
+  opening: boolean;
+  signingOut: boolean;
+  onOpen: () => void;
+  /** No sid: every browser. */
+  onSignOut: (sid?: string) => void;
   prompt: ReactNode;
 }) {
   const others = s.otherDevices.length;
+  const browsers = s.webSessions ? s.sessions.length : 0;
   return (
     <li className="app-item">
       <div className="monogram">{monogram(s.name)}</div>
@@ -409,11 +469,49 @@ function AppItem({
             </ul>
           </details>
         )}
+        {browsers > 0 && (
+          <details className="sessions">
+            <summary>Signed in on {browsersWord(browsers)}</summary>
+            <ul>
+              {s.sessions.map((b) => (
+                <li key={b.sid}>
+                  <span className="grow">
+                    {b.browser || 'A browser'}
+                    {b.ip ? ` · ${b.ip}` : ''}
+                    {b.lastSeenAt ? ` · ${formatWhen(b.lastSeenAt)}` : ''}
+                  </span>
+                  <button type="button" className="link-btn" disabled={signingOut} onClick={() => onSignOut(b.sid)}>
+                    Sign out
+                  </button>
+                </li>
+              ))}
+            </ul>
+            <div className="details-actions">
+              <Button size="sm" icon="x" disabled={signingOut} spinning={signingOut} onClick={() => onSignOut()}>
+                {signingOut ? 'Signing out…' : 'Sign out everywhere'}
+              </Button>
+            </div>
+          </details>
+        )}
         {prompt}
       </div>
-      <Button size="sm" icon="unlink" disabled={busy || offline || confirming} onClick={onUnpair}>
-        {busy ? 'Unpairing…' : 'Unpair'}
-      </Button>
+      <div className="app-actions">
+        {s.webSessions && (
+          <Button
+            size="sm"
+            variant="soft"
+            icon="external"
+            disabled={opening || busy || confirming}
+            title={`Sign in to ${s.name} in your browser`}
+            onClick={onOpen}
+          >
+            {opening ? 'Opening…' : 'Open'}
+          </Button>
+        )}
+        <Button size="sm" icon="unlink" disabled={busy || offline || confirming} onClick={onUnpair}>
+          {busy ? 'Unpairing…' : 'Unpair'}
+        </Button>
+      </div>
     </li>
   );
 }

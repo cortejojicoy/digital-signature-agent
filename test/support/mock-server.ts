@@ -46,6 +46,8 @@ export interface MockServerOptions {
   allowHidWedge?: boolean;
   /** Mirrors digital-signature.rfid.card_label. */
   cardLabel?: string;
+  /** A hub with browser sessions (package docs/hub/sessions.md): status says features.web_sessions. */
+  webSessions?: boolean;
   users?: MockUser[];
   now?: () => number;
 }
@@ -99,7 +101,7 @@ export interface Job {
   uuid: string;
   userId: string;
   deviceUuid: string | null;
-  purpose: 'sign_receipt' | 'login' | 'transfer' | 'bind_card';
+  purpose: 'sign_receipt' | 'login' | 'transfer' | 'bind_card' | 'web_session';
   title: string;
   payloadHash: string;
   nonce: string;
@@ -132,6 +134,16 @@ export interface MockCard {
   transport: string;
   cardType: string;
   revoked: boolean;
+}
+
+/** A hub browser session a computer started (package HubSession). */
+export interface MockWebSession {
+  sid: string;
+  deviceUuid: string;
+  browser: string;
+  ip: string;
+  createdVia: string;
+  endedReason: string | null;
 }
 
 /** A usernameless sign-in: no user until a paired device claims it. */
@@ -239,6 +251,18 @@ export class MockSigningServer {
   readonly cards: MockCard[] = [];
   allowHidWedge: boolean;
   cardLabel: string;
+  // ── Browser sessions (hub) ──
+  webSessions: boolean;
+  readonly sessions: MockWebSession[] = [];
+  /** Codes the completed web_session jobs handed out, newest last. */
+  readonly handoffs: string[] = [];
+  /** Tests: the origin the handoff link points at (a misbehaving server). Default: this server. */
+  handoffOrigin: string | null = null;
+  /** Tests: hand out another user's web_session job. */
+  webSessionUserId: string | null = null;
+  /** What GET /sessions says about live updates; null = none. */
+  liveUpdates: Record<string, unknown> | null = null;
+  readonly broadcastSecret = 'mock-broadcast-secret';
   private readonly http = createServer((req, res) => void this.route(req, res));
   private readonly now: () => number;
   private readonly options: MockServerOptions;
@@ -248,6 +272,7 @@ export class MockSigningServer {
     this.serverId = options.serverId ?? 'test-server';
     this.allowHidWedge = options.allowHidWedge === true;
     this.cardLabel = options.cardLabel ?? 'UPLB ID';
+    this.webSessions = options.webSessions === true;
     this.serverName = options.serverName ?? 'Test Signing App';
     this.minVersion = options.minVersion ?? '0.0.0';
     this.requirePresence = options.requirePresence ?? false;
@@ -442,6 +467,19 @@ export class MockSigningServer {
     return jobUuid ? this.jobs.get(jobUuid) : undefined;
   }
 
+  /** A browser signed in through this device (pairing, sign-in, or an opened handoff link). */
+  addSession(deviceUuid: string, browser = 'Safari on macOS', createdVia = 'agent_open'): MockWebSession {
+    let sid = 'hs_';
+    for (const byte of randomBytes(26)) sid += '0123456789ABCDEFGHJKMNPQRSTVWXYZ'[byte % 32];
+    const session: MockWebSession = { sid, deviceUuid, browser, ip: '10.1.2.3', createdVia, endedReason: null };
+    this.sessions.push(session);
+    return session;
+  }
+
+  liveSessionsOf(deviceUuid: string): MockWebSession[] {
+    return this.sessions.filter((s) => s.deviceUuid === deviceUuid && s.endedReason === null);
+  }
+
   /** What the web page does before it lets someone sign: ask whether the paired computer is here. */
   createPresenceCheck(userId = this.users[0].id): { uuid: string; link: string } {
     const linkToken = b64url(32);
@@ -502,7 +540,40 @@ export class MockSigningServer {
         const others = [...this.devices.values()]
           .filter((d) => d.userId === device.userId && d.uuid !== device.uuid && !d.revoked)
           .map((d) => ({ uuid: d.uuid, label: d.label, device_type: d.deviceType, last_used_at: null }));
-        return send(res, 200, { device: { uuid: device.uuid, label: device.label, status: 'active' }, user, other_devices: others });
+        return send(res, 200, {
+          device: { uuid: device.uuid, label: device.label, status: 'active' },
+          user,
+          other_devices: others,
+          ...(this.webSessions ? { features: { web_sessions: true } } : {}),
+        });
+      }
+      if (this.webSessions && method === 'POST' && path === '/signature/agent/web-sessions') {
+        return send(res, 200, this.openWebSession(device));
+      }
+      if (this.webSessions && method === 'GET' && path === '/signature/agent/sessions') {
+        return send(res, 200, {
+          sessions: this.liveSessionsOf(device.uuid).map((s) => ({
+            sid: s.sid,
+            browser: s.browser,
+            ip: s.ip,
+            created_via: s.createdVia,
+            created_at: new Date(this.now()).toISOString(),
+            last_seen_at: new Date(this.now()).toISOString(),
+            expires_at: new Date(this.now() + 7_200_000).toISOString(),
+          })),
+          live_updates: this.liveUpdates,
+        });
+      }
+      if (this.webSessions && method === 'DELETE' && (m = /^\/signature\/agent\/sessions(?:\/(hs_[0-9A-Za-z]{26}))?$/.exec(path))) {
+        const ended = this.liveSessionsOf(device.uuid).filter((s) => !m![1] || s.sid === m![1]);
+        for (const s of ended) s.endedReason = 'sign_out_everywhere';
+        return send(res, 200, { ended: ended.length });
+      }
+      if (this.webSessions && method === 'POST' && path === '/signature/agent/broadcasting/auth') {
+        const channel = `private-signature-agent.${device.uuid}`;
+        if (json.channel_name !== channel) throw new HttpError(403, 'forbidden_channel', 'Not your channel.');
+        const signature = createHmac('sha256', this.broadcastSecret).update(`${json.socket_id}:${channel}`).digest('hex');
+        return send(res, 200, { auth: `mock-key:${signature}` });
       }
       if (method === 'DELETE' && path === '/signature/agent/device') {
         if (this.failNextUnpair || this.failUnpairs) {
@@ -510,6 +581,8 @@ export class MockSigningServer {
           throw new HttpError(503, 'unavailable', 'Service unavailable.');
         }
         device.revoked = true;
+        // As the package's EndDeviceSessions does: its browsers are signed out.
+        for (const s of this.liveSessionsOf(device.uuid)) s.endedReason = 'device_unpaired';
         // As the package's CloseDeviceWork does (agent-window-and-unpair-sync-plan.md B2):
         // nothing is left waiting for a computer that's gone.
         for (const job of this.jobs.values()) {
@@ -766,6 +839,25 @@ export class MockSigningServer {
     return this.jobPayload(job);
   }
 
+  /** "Open in browser": a web_session job, already claimed by the asking device (WebSessionHandoff::request). */
+  private openWebSession(device: Device) {
+    const job: Job = {
+      uuid: randomUUID(),
+      userId: this.webSessionUserId ?? device.userId,
+      deviceUuid: device.uuid,
+      purpose: 'web_session',
+      title: `Open ${this.serverName} in your browser`,
+      payloadHash: sha256(`web_session|${device.uuid}|${b64url(16)}`),
+      nonce: b64url(32),
+      linkTokenHash: '',
+      status: 'claimed',
+      result: null,
+      expiresAt: this.now() + 120_000,
+    };
+    this.jobs.set(job.uuid, job);
+    return this.jobPayload(job);
+  }
+
   /** What the agent receives for a claimed job. The hub-only blocks appear only when set. */
   private jobPayload(job: Job) {
     const user = this.users.find((u) => u.id === job.userId);
@@ -872,6 +964,15 @@ export class MockSigningServer {
       ...(card ? { card_hint: card.digest.slice(0, 4).toUpperCase(), card_transport: card.transport } : {}),
       ...(bound ? { bound_card: bound.hint } : {}),
     };
+    if (job.purpose === 'web_session') {
+      const code = b64url(32);
+      this.handoffs.push(code);
+      return {
+        status: job.status,
+        handoff_url: `${this.handoffOrigin ?? this.origin}/signature/hub/handoff/${code}`,
+        handoff_expires_at: new Date(this.now() + 60_000).toISOString(),
+      };
+    }
     return { status: job.status };
   }
 

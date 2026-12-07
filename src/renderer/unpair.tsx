@@ -102,12 +102,15 @@ export function OfflinePrompt({
 export function ConfirmUnpair({
   serverName,
   userName,
+  browsers = 0,
   busy,
   onUnpair,
   onKeep,
 }: {
   serverName: string;
   userName: string;
+  /** Browsers this computer signed in to there: unpairing signs them out. */
+  browsers?: number;
   busy: boolean;
   onUnpair: () => void;
   onKeep: () => void;
@@ -129,7 +132,8 @@ export function ConfirmUnpair({
         }
       >
         <strong>Unpair {serverName}?</strong> This computer stops signing{userName ? ` for ${userName}` : ''} on {serverName}. Requests
-        waiting for this computer are cancelled.
+        waiting for this computer are cancelled
+        {browsers > 0 ? `, and ${browsers === 1 ? 'the browser' : `the ${browsers} browsers`} it signed in to ${browsers === 1 ? 'is' : 'are'} signed out` : ''}.
       </Notice>
     </Revealed>
   );

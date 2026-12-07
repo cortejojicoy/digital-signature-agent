@@ -26,6 +26,8 @@ interface Harness {
   confirms: ConfirmRequest[];
   approve: boolean;
   serversChanged: number;
+  /** Links handed to openExternal ("Open in browser"). */
+  opened: string[];
   pairNow(): Promise<void>;
 }
 
@@ -46,6 +48,7 @@ async function setup(opts: { server?: MockServerOptions; keystore?: MemoryKeySto
     confirms: [],
     approve: true,
     serversChanged: 0,
+    opened: [],
     agent: null as unknown as Agent,
     async pairNow() {
       const { uuid, userCode } = server.startPairing();
@@ -67,6 +70,9 @@ async function setup(opts: { server?: MockServerOptions; keystore?: MemoryKeySto
       return h.approve;
     },
     onServersChanged: () => h.serversChanged++,
+    openExternal: (url) => {
+      h.opened.push(url);
+    },
   });
   harness = h;
   return h;
@@ -944,5 +950,103 @@ describe('unpair while the server is unreachable', () => {
     await pairAs(h.agent, h.server, '7');
     expect(h.store.list()[0].userId).toBe('7');
     expect(h.store.pendingRevokes()).toEqual([]);
+  });
+});
+
+describe('browser sessions at a hub (package docs/hub/sessions.md)', () => {
+  async function hub(server: MockServerOptions = {}) {
+    const h = await setup({ server: { webSessions: true, ...server }, keystore: { presence: true } });
+    h.server.requirePresence = true;
+    await h.pairNow();
+    await h.agent.refreshOtherDevices(true);
+    const [summary] = h.agent.servers();
+    const device = [...h.server.devices.values()][0];
+    return { h, summary, device };
+  }
+
+  it('offers Open only where the server has browser sessions', async () => {
+    const { summary } = await hub();
+    expect(summary.webSessions).toBe(true);
+
+    await harness!.server.close();
+    harness = null;
+    const plain = await setup();
+    await plain.pairNow();
+    await plain.agent.refreshOtherDevices(true);
+    expect(plain.agent.servers()[0].webSessions).toBe(false);
+    expect(await plain.agent.refreshSessions()).toBe(false);
+  });
+
+  it('opens the hub in the browser after Touch ID, without a confirm window', async () => {
+    const { h, summary } = await hub();
+
+    const outcome = await h.agent.openWebSession(summary.id);
+
+    expect(outcome.result).toBe('completed');
+    expect(h.confirms).toHaveLength(0);
+    expect(h.keystore.prompts).toContain(`open ${h.server.serverName} in your browser`);
+    expect(h.opened).toEqual([`${h.server.origin}/signature/hub/handoff/${h.server.handoffs[0]}`]);
+    const job = [...h.server.jobs.values()].find((j) => j.purpose === 'web_session')!;
+    expect(job.status).toBe('completed');
+  });
+
+  it('opens nothing when Touch ID is cancelled', async () => {
+    const { h, summary } = await hub();
+    h.keystore.cancelNextPrompt = true;
+
+    const outcome = await h.agent.openWebSession(summary.id);
+
+    expect(outcome).toMatchObject({ result: 'rejected', reason: 'os_prompt_cancelled' });
+    expect(h.opened).toEqual([]);
+    expect([...h.server.jobs.values()][0].status).toBe('rejected');
+  });
+
+  it('never opens a link to another origin', async () => {
+    const { h, summary } = await hub();
+    h.server.handoffOrigin = 'https://evil.example';
+
+    const outcome = await h.agent.openWebSession(summary.id);
+
+    expect(outcome).toMatchObject({ result: 'failed', code: 'invalid_handoff' });
+    expect(h.opened).toEqual([]);
+  });
+
+  it("refuses a web_session job for another user, before any prompt", async () => {
+    const { h, summary } = await hub();
+    h.server.webSessionUserId = '999';
+
+    const outcome = await h.agent.openWebSession(summary.id);
+
+    expect(outcome.result).toBe('failed');
+    expect(h.keystore.prompts.filter((p) => p.startsWith('open '))).toEqual([]);
+    expect([...h.server.jobs.values()][0].status).not.toBe('completed');
+    expect(h.opened).toEqual([]);
+  });
+
+  it('lists the browsers it signed in to, and signs out one or all', async () => {
+    const { h, summary, device } = await hub();
+    const safari = h.server.addSession(device.uuid, 'Safari on macOS');
+    h.server.addSession(device.uuid, 'Chrome on macOS', 'agent_login');
+
+    expect(await h.agent.refreshSessions()).toBe(true);
+    expect(h.agent.servers()[0].sessions.map((s) => s.browser)).toEqual(['Safari on macOS', 'Chrome on macOS']);
+
+    expect(await h.agent.endSessions(summary.id, safari.sid)).toBe(1);
+    expect(h.agent.servers()[0].sessions.map((s) => s.browser)).toEqual(['Chrome on macOS']);
+
+    expect(await h.agent.endSessions(summary.id)).toBe(1);
+    expect(h.agent.servers()[0].sessions).toEqual([]);
+    expect(h.server.liveSessionsOf(device.uuid)).toEqual([]);
+  });
+
+  it('forgets the sessions when unpaired, and the server signs them out', async () => {
+    const { h, summary, device } = await hub();
+    h.server.addSession(device.uuid);
+    await h.agent.refreshSessions();
+
+    await h.agent.unpair(summary.id);
+
+    expect(h.agent.servers()).toEqual([]);
+    expect(h.server.sessions[0].endedReason).toBe('device_unpaired');
   });
 });
