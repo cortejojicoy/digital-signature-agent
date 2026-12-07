@@ -43,6 +43,9 @@ export const IPC = {
   getInputMonitoring: 'agent:get-input-monitoring',
   allowInputMonitoring: 'agent:allow-input-monitoring',
   restartAgent: 'agent:restart',
+  // Browser sessions at a hub (package docs/hub/sessions.md)
+  openWebSession: 'agent:open-web-session',
+  endSessions: 'agent:end-sessions',
   // main → renderer events
   statusChanged: 'agent:status-changed',
   pairingProgress: 'agent:pairing-progress',
@@ -74,7 +77,30 @@ export interface ServerView {
   keySource: KeySourceView;
   /** keySource 'pkcs12': the certificate's name. */
   certificateName?: string;
+  /** A hub with browser sessions: show Open and Sign out everywhere. */
+  webSessions: boolean;
+  /** The browsers this computer signed in to there. */
+  sessions: WebSessionView[];
 }
+
+/** A browser signed in at a hub through this computer. Display only. */
+export interface WebSessionView {
+  sid: string;
+  /** "Safari on macOS"; '' when unknown. */
+  browser: string;
+  ip: string;
+  /** pairing | agent_login | agent_open */
+  createdVia: string;
+  createdAt: string | null;
+  lastSeenAt: string | null;
+}
+
+export type OpenWebSessionResult =
+  | { ok: true }
+  /** `declined`: Touch ID / Hello was cancelled; say nothing. */
+  | { ok: false; error: string; code?: string; declined?: boolean };
+
+export type EndSessionsResult = { ok: true; ended: number } | { ok: false; error: string };
 
 /** An imported certificate. Public data only. */
 export interface CertificateView {
@@ -402,6 +428,10 @@ export interface AgentBridge {
   allowInputMonitoring(): Promise<InputMonitoringView>;
   /** Quits and reopens the agent: macOS applies a newly allowed Input Monitoring at start. */
   restartAgent(): Promise<void>;
+  /** Signs in to that hub in the default browser, after Touch ID / Hello. */
+  openWebSession(serverId: string): Promise<OpenWebSessionResult>;
+  /** Signs out one browser (`sid`), or every browser this computer signed in to there. */
+  endSessions(serverId: string, sid?: string): Promise<EndSessionsResult>;
   onStatusChanged(cb: () => void): () => void;
   onPairingProgress(cb: (p: PairingProgressView) => void): () => void;
   /** `certificate`: the agent is in certificate mode, so pair with the password screen (§3.1). */
