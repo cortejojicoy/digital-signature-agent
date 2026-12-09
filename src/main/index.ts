@@ -134,6 +134,9 @@ function main(): void {
   const pendingLinks: string[] = [];
   let agent: Agent | null = null;
   let tray: Tray | null = null;
+  let rebuildTray: (() => void) | null = null;
+  // Shown notifications, kept until clicked or closed so their click still arrives.
+  const liveNotifications = new Set<Notification>();
   let mainWindow: BrowserWindow | null = null;
   let pairingAbort: AbortController | null = null;
   // Resolves the "already paired here: re-pair?" question of the running pairing.
@@ -289,6 +292,17 @@ function main(): void {
       onServersChanged: broadcastStatus,
       // Only links Agent.openWebSession checked: https (or Developer mode's http) on the paired origin.
       openExternal: (url) => shell.openExternal(url),
+      // To sign (send-for-signature-plan.md §4).
+      onSignRequestNotice: (notice) =>
+        notify(notice.title, notice.body, () => {
+          if (notice.open) void openSignRequest(notice.open.serverId, notice.open.id);
+          else showToSign();
+        }),
+      onSignRequestsChanged: () => {
+        for (const win of BrowserWindow.getAllWindows()) win.webContents.send(IPC.signRequestsChanged);
+        rebuildTray?.();
+      },
+      onAppMoved: (name) => notify(`${name} now signs through UPLB Signature.`, 'Its old pairing on this computer was removed.'),
     });
 
     verifier = new PdfVerifier({
@@ -306,14 +320,20 @@ function main(): void {
     // Device types for older pairings, and revokes left over from an offline unpair.
     void agent.init().catch(() => {});
     setInterval(() => void agent?.retryRevokes().catch(() => {}), 60 * 60_000);
-    // Browser sessions: live updates where the hub broadcasts them; this catches up either way.
-    void agent.refreshOtherDevices(true).catch(() => {});
+    // Browser sessions and "To sign": live updates where the hub broadcasts
+    // them; this catches up either way, and gives the daily reminders.
+    void agent
+      .refreshOtherDevices(true)
+      .then(() => agent?.refreshSignRequests())
+      .catch(() => {});
     setInterval(
-      () =>
+      () => {
         void agent
           ?.refreshSessions()
           .then((changed) => changed && broadcastStatus())
-          .catch(() => {}),
+          .catch(() => {});
+        void agent?.refreshSignRequests().catch(() => {});
+      },
       5 * 60_000,
     );
     app.on('before-quit', () => agent?.stopLiveUpdates());
@@ -543,8 +563,59 @@ function main(): void {
     if (pending && !pending.window.isDestroyed()) setTimeout(() => pending.window.isDestroyed() || pending.window.close(), 2500);
   }
 
-  function notify(title: string, body: string): void {
-    if (Notification.isSupported()) new Notification({ title, body }).show();
+  function notify(title: string, body: string, onClick?: () => void): void {
+    if (!Notification.isSupported()) return;
+    const notification = new Notification({ title, body });
+    if (onClick) {
+      liveNotifications.add(notification);
+      const forget = () => liveNotifications.delete(notification);
+      notification.on('click', () => {
+        forget();
+        onClick();
+      });
+      notification.on('close', forget);
+    }
+    notification.show();
+  }
+
+  /** The main window at the "To sign" list. */
+  function showToSign(): void {
+    const fresh = !mainWindow || mainWindow.isDestroyed();
+    const win = showMainWindow();
+    if (fresh || win.webContents.isLoading()) win.webContents.once('did-finish-load', () => win.webContents.send(IPC.showToSign));
+    else win.webContents.send(IPC.showToSign);
+  }
+
+  /** "Open" on a document: Touch ID / Hello, then the browser at the document. */
+  async function openSignRequest(serverId: string, requestId: string): Promise<OpenWebSessionResult> {
+    const outcome = await agent!.openSignRequest(serverId, requestId);
+    const result = openResult(serverId, outcome);
+    if (!result.ok && !result.declined && result.code !== 'in_progress' && !BrowserWindow.getFocusedWindow()) {
+      notify('Couldn\u2019t open the document', result.error);
+    }
+    return result;
+  }
+
+  /** What an "Open in browser" job came to, for the window; also refreshes the session list after. */
+  function openResult(serverId: string, outcome: JobOutcome): OpenWebSessionResult {
+    // A certificate pairing approved in the confirm window: show the result there too.
+    if (outcome.result !== 'ignored' && confirms.has(outcome.jobId)) handleOutcome(outcome);
+    // The browser signs in once it opens the link: read the list again shortly after.
+    if (outcome.result === 'completed') {
+      setTimeout(
+        () =>
+          void agent
+            ?.refreshSessions(serverId)
+            .then((changed) => changed && broadcastStatus())
+            .catch(() => {}),
+        5_000,
+      );
+      return { ok: true };
+    }
+    if (outcome.result === 'rejected') return { ok: false, error: 'Cancelled.', declined: true };
+    if (outcome.result === 'ignored') return { ok: false, error: 'Already opening.', code: 'in_progress' };
+    if (outcome.code === 'agent_outdated') void checkForUpdates({ background: true });
+    return { ok: false, error: outcome.error, code: outcome.code };
   }
 
   function createTray(): void {
@@ -553,8 +624,11 @@ function main(): void {
     tray = new Tray(icon);
     tray.setToolTip('UPLB Signature');
     const rebuild = () => {
+      const toSign = agent?.signRequests().length ?? 0;
+      tray?.setToolTip(toSign > 0 ? `UPLB Signature · ${toSign} to sign` : 'UPLB Signature');
       tray?.setContextMenu(
         Menu.buildFromTemplate([
+          ...(toSign > 0 ? [{ label: `${toSign} to sign`, click: () => showToSign() }, { type: 'separator' as const }] : []),
           { label: 'Open', click: () => showMainWindow() },
           { label: 'Verify a PDF…', click: () => void chooseFromTray() },
           {
@@ -579,6 +653,7 @@ function main(): void {
         ]),
       );
     };
+    rebuildTray = rebuild;
     rebuild();
     if (process.platform === 'win32') tray.on('click', () => showMainWindow());
   }
@@ -1027,27 +1102,11 @@ function main(): void {
       app.relaunch();
       app.exit(0);
     });
-    handle(IPC.openWebSession, async (serverId: unknown): Promise<OpenWebSessionResult> => {
-      const outcome = await agent!.openWebSession(String(serverId));
-      // A certificate pairing approved in the confirm window: show the result there too.
-      if (outcome.result !== 'ignored' && confirms.has(outcome.jobId)) handleOutcome(outcome);
-      // The browser signs in once it opens the link: read the list again shortly after.
-      if (outcome.result === 'completed') {
-        setTimeout(
-          () =>
-            void agent
-              ?.refreshSessions(String(serverId))
-              .then((changed) => changed && broadcastStatus())
-              .catch(() => {}),
-          5_000,
-        );
-        return { ok: true };
-      }
-      if (outcome.result === 'rejected') return { ok: false, error: 'Cancelled.', declined: true };
-      if (outcome.result === 'ignored') return { ok: false, error: 'Already opening.', code: 'in_progress' };
-      if (outcome.code === 'agent_outdated') void checkForUpdates({ background: true });
-      return { ok: false, error: outcome.error, code: outcome.code };
-    });
+    handle(IPC.openWebSession, async (serverId: unknown): Promise<OpenWebSessionResult> =>
+      openResult(String(serverId), await agent!.openWebSession(String(serverId))),
+    );
+    handle(IPC.getSignRequests, () => agent!.signRequests());
+    handle(IPC.openSignRequest, (serverId: unknown, requestId: unknown) => openSignRequest(String(serverId), String(requestId)));
     handle(IPC.endSessions, async (serverId: unknown, sid?: unknown): Promise<EndSessionsResult> => {
       try {
         return { ok: true, ended: await agent!.endSessions(String(serverId), typeof sid === 'string' ? sid : undefined) };
