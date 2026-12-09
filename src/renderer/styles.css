@@ -801,10 +801,10 @@ input:disabled {
   place-items: center;
 }
 
-/* Tools: verify a PDF, card reader. Two buttons side by side. */
+/* Tools: to sign, verify a PDF, card reader. Three equal buttons side by side. */
 .tools {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 10px;
   margin-top: auto;
 }
@@ -838,6 +838,32 @@ input:disabled {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+/* To sign, with documents waiting: outlined in the accent, the count in gold. */
+.tool-btn-on {
+  border-color: var(--accent-text);
+  box-shadow: 0 0 0 1px var(--accent-text);
+}
+
+.tool-btn .toggle-title {
+  display: flex !important;
+  align-items: center;
+  gap: 6px;
+}
+
+.badge-gold {
+  height: 18px;
+  min-width: 18px;
+  justify-content: center;
+  padding: 0 6px;
+  background: #f2b705;
+  color: #1b1414;
+  font-weight: 800;
+}
+
+.to-sign-group + .to-sign-group {
+  margin-top: 12px;
 }
 
 .dialog-toggle {

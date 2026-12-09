@@ -8,6 +8,7 @@ import { ConfirmUnpair, OfflinePrompt, useUnpair } from '../unpair';
 import { AboutDialog } from './AboutDialog';
 import { cardReaderSummary, useCardReaders } from './CardReaderSettingsView';
 import { KeyStorageView } from './KeyStorageView';
+import { toSignSummary, useSignRequests } from './ToSignView';
 
 interface Props {
   onPair: () => void;
@@ -16,9 +17,11 @@ interface Props {
   onImport: () => void;
   onVerify: () => void;
   onCardReader: () => void;
+  /** The "To sign" tile (send-for-signature-plan.md §4). */
+  onToSign: () => void;
 }
 
-export function StatusView({ onPair, onChangeStorage, onImport, onVerify, onCardReader }: Props) {
+export function StatusView({ onPair, onChangeStorage, onImport, onVerify, onCardReader, onToSign }: Props) {
   const [status, setStatus] = useState<Status | null>(null);
 
   const refresh = useCallback(() => {
@@ -41,7 +44,7 @@ export function StatusView({ onPair, onChangeStorage, onImport, onVerify, onCard
       <Header status={status} onChanged={refresh} />
       <ComputerCard status={status} onChange={onChangeStorage} onImport={onImport} onChanged={refresh} />
       <AppsCard status={status} onPair={onPair} onChanged={refresh} />
-      <Tools onVerify={onVerify} onCardReader={onCardReader} />
+      <Tools onVerify={onVerify} onCardReader={onCardReader} onToSign={onToSign} />
     </main>
   );
 }
@@ -533,11 +536,25 @@ function AppItem({
 
 // One row of two, so the paired apps keep the room
 // (agent-window-and-unpair-sync-plan.md A3). The card reader opens its own screen.
-function Tools({ onVerify, onCardReader }: { onVerify: () => void; onCardReader: () => void }) {
+function Tools({ onVerify, onCardReader, onToSign }: { onVerify: () => void; onCardReader: () => void; onToSign: () => void }) {
   const readers = useCardReaders();
   const summary = readers ? cardReaderSummary(readers) : '…';
+  const toSign = useSignRequests();
+  const waiting = toSign?.length ?? 0;
   return (
     <nav className="tools" aria-label="Tools">
+      <button type="button" className={waiting > 0 ? 'tool-btn tool-btn-on' : 'tool-btn'} onClick={onToSign} title={toSignSummary(toSign)}>
+        <span className={waiting > 0 ? 'tile tile-xs' : 'tile tile-xs tile-neutral'}>
+          <Icon name="pen" />
+        </span>
+        <span className="grow">
+          <span className="toggle-title">
+            To sign
+            {waiting > 0 && <span className="badge badge-gold">{waiting}</span>}
+          </span>
+          <span className="sub">{toSignSummary(toSign)}</span>
+        </span>
+      </button>
       <button type="button" className="tool-btn" onClick={onVerify}>
         <span className="tile tile-xs tile-neutral">
           <Icon name="document" />
