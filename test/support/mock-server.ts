@@ -262,6 +262,13 @@ export class MockSigningServer {
   webSessionUserId: string | null = null;
   /** What GET /sessions says about live updates; null = none. */
   liveUpdates: Record<string, unknown> | null = null;
+  // ── To sign (send-for-signature-plan.md §4) ──
+  /** GET /signature/agent/sign-requests: `requests`. false = an older hub without the endpoint (404). */
+  signRequests: unknown[] | false = [];
+  /** GET /signature/agent/sign-requests: `moved_apps`. */
+  movedApps: unknown[] = [];
+  /** The `path` each POST /web-sessions asked to land on (undefined: none). */
+  readonly webSessionPaths: Array<string | undefined> = [];
   readonly broadcastSecret = 'mock-broadcast-secret';
   private readonly http = createServer((req, res) => void this.route(req, res));
   private readonly now: () => number;
@@ -548,7 +555,11 @@ export class MockSigningServer {
         });
       }
       if (this.webSessions && method === 'POST' && path === '/signature/agent/web-sessions') {
+        this.webSessionPaths.push(typeof json.path === 'string' ? json.path : undefined);
         return send(res, 200, this.openWebSession(device));
+      }
+      if (this.webSessions && this.signRequests !== false && method === 'GET' && path === '/signature/agent/sign-requests') {
+        return send(res, 200, { requests: this.signRequests, moved_apps: this.movedApps });
       }
       if (this.webSessions && method === 'GET' && path === '/signature/agent/sessions') {
         return send(res, 200, {
