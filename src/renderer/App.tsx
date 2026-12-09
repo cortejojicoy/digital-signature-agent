@@ -8,6 +8,7 @@ import { ImportCertificateView } from './views/ImportCertificateView';
 import { KeyStorageView } from './views/KeyStorageView';
 import { PairView } from './views/PairView';
 import { StatusView } from './views/StatusView';
+import { ToSignView } from './views/ToSignView';
 import { VerifyView, type VerifyRequest } from './views/VerifyView';
 
 declare global {
@@ -28,13 +29,16 @@ type Route =
   // Verify a PDF: opened from the status screen, dropped on the window, or opened with the agent
   | { name: 'verify'; request?: VerifyRequest }
   // ID card readers, from the status screen's Tools row (agent-window-and-unpair-sync-plan.md A3)
-  | { name: 'card-reader' };
+  | { name: 'card-reader' }
+  // What waits on your signature (send-for-signature-plan.md §4)
+  | { name: 'to-sign' };
 
 function parseHash(): Route {
   const hash = window.location.hash.replace(/^#/, '');
   const confirm = /^\/confirm\/([0-9a-f-]{36})$/.exec(hash);
   if (confirm) return { name: 'confirm', jobId: confirm[1] };
   if (hash === '/pair') return { name: 'pair' };
+  if (hash === '/to-sign') return { name: 'to-sign' };
   return { name: 'status' };
 }
 
@@ -48,6 +52,7 @@ export function App() {
   useEffect(() => {
     const onHash = () => setRoute(parseHash());
     window.addEventListener('hashchange', onHash);
+    const offToSign = window.agent.onShowToSign(() => setRoute({ name: 'to-sign' }));
     const off = window.agent.onPairPrefill((p) =>
       setRoute(p.certificate ? { name: 'pair-certificate', origin: p.origin, code: p.code } : { name: 'pair', origin: p.origin, code: p.code }),
     );
@@ -80,6 +85,7 @@ export function App() {
       window.removeEventListener('dragover', onDragOver);
       window.removeEventListener('drop', onDrop);
       off();
+      offToSign();
       offRequested();
       offFinished();
     };
@@ -112,6 +118,8 @@ export function App() {
           onImport={() => setRoute({ name: 'import-certificate', then: { origin: route.origin, code: route.code } })}
         />
       );
+    case 'to-sign':
+      return <ToSignView onBack={() => setRoute({ name: 'status' })} />;
     case 'card-reader':
       return <CardReaderSettingsView onBack={() => setRoute({ name: 'status' })} />;
     case 'verify':
@@ -134,6 +142,7 @@ export function App() {
           onImport={() => setRoute({ name: 'import-certificate' })}
           onVerify={() => setRoute({ name: 'verify' })}
           onCardReader={() => setRoute({ name: 'card-reader' })}
+          onToSign={() => setRoute({ name: 'to-sign' })}
         />
       );
   }

@@ -28,6 +28,13 @@ import {
 } from './pairing';
 import { normalizeOrigin, normalizeUserCode, parseLink, type OriginPolicy, type PairLink, type PresenceLink } from './protocol';
 import { LiveSessions, type SocketFactory } from './live-sessions';
+import {
+  SignRequestNotices,
+  toMovedApp,
+  toSignRequest,
+  type SignRequestNotice,
+  type SignRequestSummary,
+} from './sign-requests';
 import type { Rfid } from './rfid';
 import { keySourceOf, ownedKeyIds, type PairedServer, type PendingRevoke, type Store } from './store';
 
@@ -59,7 +66,18 @@ export interface AgentOptions extends OriginPolicy {
   openExternal?(url: string): Promise<void> | void;
   /** WebSockets for live session updates. Default: the global WebSocket. */
   socket?: SocketFactory;
+  /** A document to sign arrived, its turn came, or it still waits a day on (send-for-signature-plan.md §4). */
+  onSignRequestNotice?(notice: SignRequestNotice): void;
+  /** The "To sign" list changed. */
+  onSignRequestsChanged?(): void;
+  /** An app now signs only through a hub: its direct pairing here was removed. Say so once. */
+  onAppMoved?(appName: string): void;
+  /** For tests: the clock the daily reminders use. */
+  now?: () => number;
 }
+
+/** Live events on the agent's channel that change the "To sign" list. */
+const SIGN_REQUEST_EVENTS = ['sign-requests.changed', 'apps.moved'];
 
 /** A browser this computer signed in to at a hub (package docs/hub/sessions.md). */
 export interface WebSessionSummary {
@@ -151,9 +169,15 @@ export class Agent {
   private readonly webSessionServers = new Set<string>();
   private readonly sessionLists = new Map<string, WebSessionSummary[]>();
   private readonly watchers = new Map<string, LiveSessions>();
+  /** What waits on this computer's account at each hub, by server id. */
+  private readonly signRequestLists = new Map<string, SignRequestSummary[]>();
+  /** Hubs without a "To sign" endpoint (older servers): not asked again this run. */
+  private readonly noSignRequests = new Set<string>();
+  private readonly notices: SignRequestNotices;
 
   constructor(private readonly options: AgentOptions) {
     this.localNetwork = options.allowInsecureLocalNetwork === true;
+    this.notices = new SignRequestNotices(options.now);
     this.jobs = new JobRunner({
       keystore: options.keystore,
       store: options.store,
@@ -609,10 +633,10 @@ export class Agent {
    * whose completion gives a single-use link. The link is opened only if it
    * is on this app's own origin, so a server can't send the browser elsewhere.
    */
-  async openWebSession(serverId: string): Promise<JobOutcome> {
+  async openWebSession(serverId: string, path?: string): Promise<JobOutcome> {
     const server = this.options.store.get(serverId);
     if (!server) return { result: 'failed', jobId: `web_session:${serverId}`, error: 'This app is no longer paired.', code: 'not_paired' };
-    const outcome = await this.jobs.handleWebSession(server);
+    const outcome = await this.jobs.handleWebSession(server, path);
     if (outcome.result !== 'completed') return outcome;
     const url = handoffTarget(server.origin, outcome.handoffUrl);
     if (!url) {
@@ -668,6 +692,83 @@ export class Agent {
     return ended;
   }
 
+  // ── To sign (send-for-signature-plan.md §4) ──
+
+  /** Everything waiting on this computer's accounts, oldest first. */
+  signRequests(): SignRequestSummary[] {
+    return [...this.signRequestLists.values()]
+      .flat()
+      .sort((a, b) => (a.requestedAt ?? '').localeCompare(b.requestedAt ?? ''));
+  }
+
+  /**
+   * Re-reads "To sign" from one hub, or every hub with browser sessions.
+   * Resolves true when a list changed. Announces what became signable
+   * (onSignRequestNotice), and removes the pairings of apps that now sign
+   * only through the hub (onAppMoved).
+   */
+  async refreshSignRequests(serverId?: string): Promise<boolean> {
+    let changed = false;
+    const moved: Array<{ name: string; origin: string; hubId: string }> = [];
+    for (const server of this.options.store.list()) {
+      if (serverId !== undefined && server.id !== serverId) continue;
+      if (!this.webSessionServers.has(server.id) || this.noSignRequests.has(server.id)) continue;
+      try {
+        const list = await this.apiFor(server.origin).listSignRequests(this.credentialsFor(server));
+        const items = (Array.isArray(list?.requests) ? list.requests : [])
+          .map((w) => toSignRequest(w, server))
+          .filter((x): x is SignRequestSummary => x !== null);
+        if (JSON.stringify(items) !== JSON.stringify(this.signRequestLists.get(server.id) ?? [])) changed = true;
+        this.signRequestLists.set(server.id, items);
+        for (const wire of Array.isArray(list?.moved_apps) ? list.moved_apps : []) {
+          const app = toMovedApp(wire);
+          if (app) moved.push({ ...app, hubId: server.id });
+        }
+      } catch (err) {
+        if (err instanceof ApiError && err.unauthorized) {
+          await this.forget(server);
+          changed = true;
+        } else if (err instanceof ApiError && err.status === 404) {
+          this.noSignRequests.add(server.id);
+        }
+      }
+    }
+    for (const app of moved) await this.dropMovedPairings(app);
+    const notice = this.notices.next(this.signRequests());
+    if (notice) this.options.onSignRequestNotice?.(notice);
+    if (changed) this.options.onSignRequestsChanged?.();
+    return changed;
+  }
+
+  /** "Open" on a document: sign in to its hub in the browser, landing on the document. */
+  async openSignRequest(serverId: string, requestId: string): Promise<JobOutcome> {
+    const request = (this.signRequestLists.get(serverId) ?? []).find((r) => r.id === requestId);
+    if (!request) {
+      return { result: 'failed', jobId: `web_session:${serverId}`, error: 'This document is no longer waiting on you.', code: 'not_waiting' };
+    }
+    return this.openWebSession(serverId, request.path);
+  }
+
+  /**
+   * An app the hub says now signs only through it: its pairing here is never
+   * used again, so it goes, key and all. Only pairings with that exact
+   * origin, and never a hub itself.
+   */
+  private async dropMovedPairings(app: { name: string; origin: string; hubId: string }): Promise<void> {
+    for (const server of this.options.store.list()) {
+      if (server.id === app.hubId || this.webSessionServers.has(server.id)) continue;
+      let origin: string;
+      try {
+        origin = new URL(server.origin).origin;
+      } catch {
+        continue;
+      }
+      if (origin !== app.origin) continue;
+      await this.unpair(server.id, { offline: 'remove' });
+      this.options.onAppMoved?.(app.name);
+    }
+  }
+
   /** Closes every live-update socket (quitting). */
   stopLiveUpdates(): void {
     for (const watcher of this.watchers.values()) watcher.stop();
@@ -690,10 +791,17 @@ export class Agent {
         const { auth } = await this.apiFor(live.origin).authorizeChannel(this.credentialsFor(live), socketId, channel);
         return auth;
       },
-      onChange: () =>
-        void this.refreshSessions(server.id)
-          .then((changed) => changed && this.options.onServersChanged?.())
-          .catch(() => {}),
+      events: SIGN_REQUEST_EVENTS,
+      onChange: (event) => {
+        if (event === undefined || !SIGN_REQUEST_EVENTS.includes(event)) {
+          void this.refreshSessions(server.id)
+            .then((changed) => changed && this.options.onServersChanged?.())
+            .catch(() => {});
+        }
+        if (event === undefined || SIGN_REQUEST_EVENTS.includes(event)) {
+          void this.refreshSignRequests(server.id).catch(() => {});
+        }
+      },
     });
     if (watcher.start()) this.watchers.set(server.id, watcher);
   }
@@ -701,6 +809,7 @@ export class Agent {
   private dropSessions(serverId: string): void {
     this.webSessionServers.delete(serverId);
     this.sessionLists.delete(serverId);
+    if (this.signRequestLists.delete(serverId)) this.options.onSignRequestsChanged?.();
     this.watchers.get(serverId)?.stop();
     this.watchers.delete(serverId);
   }

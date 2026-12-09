@@ -190,6 +190,34 @@ export interface WebSessionList {
   live_updates: LiveUpdates | null;
 }
 
+/** A document waiting on this computer's account at a hub (GET /signature/agent/sign-requests). */
+export interface SignRequestWire {
+  id: string;
+  document: string;
+  title: string;
+  /** The app it came from, or "Uploads". */
+  app: string;
+  from: string | null;
+  role: string | null;
+  requested_at: string | null;
+  /** false while an earlier signatory still has to sign. */
+  can_sign: boolean;
+  /** Where Open lands in the browser: /sign/{document}. */
+  path: string;
+}
+
+/** An app that now signs only through the hub: its direct pairing is no longer used. */
+export interface MovedAppWire {
+  name: string;
+  origin: string;
+  moved_at: string | null;
+}
+
+export interface SignRequestList {
+  requests: SignRequestWire[];
+  moved_apps: MovedAppWire[];
+}
+
 /** What completing a job returns. A `web_session` job adds the link to open in the browser. */
 export interface JobCompletion {
   status: string;
@@ -310,8 +338,14 @@ export class AgentApi {
    * "Open in browser": the server creates a `web_session` job, already claimed
    * by this computer. Completing it returns a single-use `handoff_url`.
    */
-  openWebSession(creds: Credentials): Promise<AgentJob> {
-    return this.request('POST', `${BASE}/web-sessions`, undefined, creds);
+  openWebSession(creds: Credentials, path?: string): Promise<AgentJob> {
+    // `path`: where the browser lands once signed in, e.g. a document to sign.
+    return this.request('POST', `${BASE}/web-sessions`, path === undefined ? undefined : { path }, creds);
+  }
+
+  /** What waits on this computer's account at a hub, and apps that now sign only there (send-for-signature-plan.md §4). */
+  listSignRequests(creds: Credentials): Promise<SignRequestList> {
+    return this.request('GET', `${BASE}/sign-requests`, undefined, creds);
   }
 
   /** The browser sessions this computer started that are still live. */

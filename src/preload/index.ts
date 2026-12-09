@@ -70,6 +70,10 @@ const bridge: AgentBridge = {
   openWebSession: (serverId) => ipcRenderer.invoke(IPC.openWebSession, String(serverId)),
   endSessions: (serverId, sid) =>
     ipcRenderer.invoke(IPC.endSessions, String(serverId), typeof sid === 'string' ? sid : undefined),
+  getSignRequests: () => ipcRenderer.invoke(IPC.getSignRequests),
+  openSignRequest: (serverId, requestId) => ipcRenderer.invoke(IPC.openSignRequest, String(serverId), String(requestId)),
+  onSignRequestsChanged: (cb) => subscribe(IPC.signRequestsChanged, cb),
+  onShowToSign: (cb) => subscribe(IPC.showToSign, cb),
   onStatusChanged: (cb) => subscribe(IPC.statusChanged, cb),
   onPairingProgress: (cb) => subscribe(IPC.pairingProgress, cb),
   onPairPrefill: (cb) => subscribe(IPC.pairPrefill, cb),

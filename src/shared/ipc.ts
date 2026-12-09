@@ -1,10 +1,14 @@
 // IPC contract between the main process and the renderer (desktop-agent-plan.md §7.1).
 // Deliberately narrow: there is no generic sign(bytes).
 import type { PendingRevokeSummary, UnpairResult } from '../main/agent';
+import type { SignRequestSummary } from '../main/sign-requests';
 import type { DeviceType } from '../main/device-type';
 import type { Inspection, LookupRecord, Verdict } from './verdict';
 
 export type { DeviceType, PendingRevokeSummary, UnpairResult };
+
+/** A document waiting on this computer's account at a hub, for the "To sign" screen. */
+export type SignRequestView = SignRequestSummary;
 
 export const IPC = {
   getStatus: 'agent:get-status',
@@ -46,6 +50,9 @@ export const IPC = {
   // Browser sessions at a hub (package docs/hub/sessions.md)
   openWebSession: 'agent:open-web-session',
   endSessions: 'agent:end-sessions',
+  // To sign (send-for-signature-plan.md §4)
+  getSignRequests: 'agent:get-sign-requests',
+  openSignRequest: 'agent:open-sign-request',
   // main → renderer events
   statusChanged: 'agent:status-changed',
   pairingProgress: 'agent:pairing-progress',
@@ -54,6 +61,8 @@ export const IPC = {
   updateChanged: 'agent:update-changed',
   verifyRequested: 'agent:verify-requested',
   verifyFinished: 'agent:verify-finished',
+  signRequestsChanged: 'agent:sign-requests-changed',
+  showToSign: 'agent:show-to-sign',
 } as const;
 
 export type ProtectionLevel = 'secure_enclave' | 'tpm' | 'software';
@@ -432,6 +441,13 @@ export interface AgentBridge {
   openWebSession(serverId: string): Promise<OpenWebSessionResult>;
   /** Signs out one browser (`sid`), or every browser this computer signed in to there. */
   endSessions(serverId: string, sid?: string): Promise<EndSessionsResult>;
+  /** Everything waiting on this computer's accounts, oldest first. */
+  getSignRequests(): Promise<SignRequestView[]>;
+  /** Signs in to the document's hub in the browser, after Touch ID / Hello, landing on the document. */
+  openSignRequest(serverId: string, requestId: string): Promise<OpenWebSessionResult>;
+  onSignRequestsChanged(cb: () => void): () => void;
+  /** A notification for several documents, or the tray's "3 to sign", was clicked. */
+  onShowToSign(cb: () => void): () => void;
   onStatusChanged(cb: () => void): () => void;
   onPairingProgress(cb: (p: PairingProgressView) => void): () => void;
   /** `certificate`: the agent is in certificate mode, so pair with the password screen (§3.1). */

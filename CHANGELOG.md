@@ -8,6 +8,10 @@ When tagging a release, rename `Unreleased` to the version, e.g.
 
 ## Unreleased
 
+- **To sign**: a new tile, first in the tools row, shows how many documents wait on your signature at UPLB Signature. Its screen lists them by app, and **Open** signs you in with Touch ID or Windows Hello and lands on the document
+- A notification says when a document needs your signature (**IPCR Q3 2026 needs your signature**, or **3 documents need your signature**), and reminds you once a day while one still waits. The tray menu shows **3 to sign**
+- When an app moves to signing through UPLB Signature, its old pairing on this computer is removed by itself, once: **Performance now signs through UPLB Signature.**
+
 - **Open** next to a paired UPLB Signature hub signs you in there in your browser, after Touch ID or Windows Hello. No code to type, and the link works once, for a minute
 - The browsers this computer signed in to are listed under the app (**Signed in on 2 browsers**), and can be signed out one at a time or with **Sign out everywhere**. The list updates live where the hub supports it
 - Unpairing a hub also signs out the browsers this computer signed in to there, and **Unpair** says so first

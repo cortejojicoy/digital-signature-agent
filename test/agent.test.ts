@@ -11,6 +11,7 @@ import { Agent } from '../src/main/agent';
 import { AgentApi } from '../src/main/api';
 import type { ConfirmRequest } from '../src/main/jobs';
 import { PairingError } from '../src/main/pairing';
+import type { SignRequestNotice } from '../src/main/sign-requests';
 import { Store } from '../src/main/store';
 import { fakeCipher } from './support/fake-cipher';
 import { MemoryKeyStore, type MemoryKeyStoreOptions } from './support/memory-keystore';
@@ -28,6 +29,9 @@ interface Harness {
   serversChanged: number;
   /** Links handed to openExternal ("Open in browser"). */
   opened: string[];
+  /** "To sign" notifications, and apps announced as moved. */
+  notices: SignRequestNotice[];
+  moved: string[];
   pairNow(): Promise<void>;
 }
 
@@ -49,6 +53,8 @@ async function setup(opts: { server?: MockServerOptions; keystore?: MemoryKeySto
     approve: true,
     serversChanged: 0,
     opened: [],
+    notices: [],
+    moved: [],
     agent: null as unknown as Agent,
     async pairNow() {
       const { uuid, userCode } = server.startPairing();
@@ -73,6 +79,8 @@ async function setup(opts: { server?: MockServerOptions; keystore?: MemoryKeySto
     openExternal: (url) => {
       h.opened.push(url);
     },
+    onSignRequestNotice: (notice) => h.notices.push(notice),
+    onAppMoved: (name) => h.moved.push(name),
   });
   harness = h;
   return h;
@@ -1048,5 +1056,120 @@ describe('browser sessions at a hub (package docs/hub/sessions.md)', () => {
 
     expect(h.agent.servers()).toEqual([]);
     expect(h.server.sessions[0].endedReason).toBe('device_unpaired');
+  });
+});
+
+describe('to sign (send-for-signature-plan.md §4)', () => {
+  const DOC = '2f1c8f4e-0d7b-4d2a-9a51-7f3b2b9e0c11';
+  const REQ = '8a6b1f0e-3c2d-4e5f-8a9b-0c1d2e3f4a5b';
+  const request = (over: Record<string, unknown> = {}) => ({
+    id: REQ,
+    document: DOC,
+    title: 'IPCR Q3 2026',
+    app: 'Performance',
+    from: 'M. Santos',
+    role: 'Rater',
+    requested_at: new Date().toISOString(),
+    can_sign: true,
+    path: `/sign/${DOC}`,
+    ...over,
+  });
+
+  async function hub() {
+    const h = await setup({ server: { webSessions: true }, keystore: { presence: true } });
+    await h.pairNow();
+    await h.agent.refreshOtherDevices(true);
+    return h;
+  }
+
+  it('lists what waits on the account and announces it once', async () => {
+    const h = await hub();
+    h.server.signRequests = [request()];
+
+    expect(await h.agent.refreshSignRequests()).toBe(true);
+    expect(h.agent.signRequests()).toMatchObject([{ id: REQ, title: 'IPCR Q3 2026', app: 'Performance', canSign: true, serverId: 'test-server' }]);
+    expect(h.notices).toEqual([
+      { title: 'IPCR Q3 2026 needs your signature', body: 'From Performance · click to open', open: { serverId: 'test-server', id: REQ } },
+    ]);
+
+    // Nothing new: no second notification.
+    expect(await h.agent.refreshSignRequests()).toBe(false);
+    expect(h.notices).toHaveLength(1);
+  });
+
+  it('drops an entry whose path is not its own document page', async () => {
+    const h = await hub();
+    h.server.signRequests = [request({ path: 'https://evil.example/' }), request({ id: 'not-a-uuid' })];
+
+    await h.agent.refreshSignRequests();
+
+    expect(h.agent.signRequests()).toEqual([]);
+    expect(h.notices).toEqual([]);
+  });
+
+  it('opens the document in the browser after Touch ID, landing on it', async () => {
+    const h = await hub();
+    h.server.signRequests = [request()];
+    await h.agent.refreshSignRequests();
+
+    const outcome = await h.agent.openSignRequest('test-server', REQ);
+
+    expect(outcome.result).toBe('completed');
+    expect(h.server.webSessionPaths).toEqual([`/sign/${DOC}`]);
+    expect(h.opened).toHaveLength(1);
+  });
+
+  it('says so when the document is no longer waiting', async () => {
+    const h = await hub();
+
+    const outcome = await h.agent.openSignRequest('test-server', REQ);
+
+    expect(outcome).toMatchObject({ result: 'failed', code: 'not_waiting' });
+    expect(h.server.webSessionPaths).toEqual([]);
+  });
+
+  it('leaves an older hub without the endpoint alone', async () => {
+    const h = await hub();
+    h.server.signRequests = false;
+
+    expect(await h.agent.refreshSignRequests()).toBe(false);
+    expect(h.agent.signRequests()).toEqual([]);
+  });
+
+  it("removes a moved app's direct pairing, and says so once", async () => {
+    const h = await hub();
+    const app = new MockSigningServer({ serverId: 'performance', serverName: 'Performance' });
+    await app.listen();
+    try {
+      const { uuid, userCode } = app.startPairing();
+      await h.agent.pair(app.origin, userCode, {
+        onProgress: (p) => {
+          if (p.stage === 'awaiting_confirmation') app.confirmPairing(uuid);
+        },
+      });
+      expect(h.agent.servers().map((s) => s.id).sort()).toEqual(['performance', 'test-server']);
+
+      h.server.movedApps = [{ name: 'Performance', origin: app.origin, moved_at: new Date().toISOString() }];
+      await h.agent.refreshSignRequests();
+
+      expect(h.agent.servers().map((s) => s.id)).toEqual(['test-server']);
+      expect(h.moved).toEqual(['Performance']);
+      expect([...app.devices.values()][0].revoked).toBe(true);
+
+      await h.agent.refreshSignRequests();
+      expect(h.moved).toEqual(['Performance']);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('never removes the hub itself', async () => {
+    const h = await hub();
+    h.server.movedApps = [{ name: 'UPLB Signature', origin: h.server.origin }];
+
+    await h.agent.refreshSignRequests();
+
+    expect(h.agent.servers()).toHaveLength(1);
+    expect(h.moved).toEqual([]);
   });
 });

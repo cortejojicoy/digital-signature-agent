@@ -34,7 +34,7 @@ class FakeSocket implements SocketLike {
   }
 }
 
-function harness(config: LiveUpdates = CONFIG, opts: { allowInsecure?: boolean } = {}) {
+function harness(config: LiveUpdates = CONFIG, opts: { allowInsecure?: boolean; events?: string[] } = {}) {
   const sockets: FakeSocket[] = [];
   const timers: Array<{ fn: () => void; ms: number }> = [];
   const authorize = vi.fn(async (socketId: string, channel: string) => `app-key:signed(${socketId}:${channel})`);
@@ -43,6 +43,7 @@ function harness(config: LiveUpdates = CONFIG, opts: { allowInsecure?: boolean }
     config,
     authorize,
     onChange,
+    events: opts.events,
     allowInsecure: opts.allowInsecure,
     socket: (url) => {
       const s = new FakeSocket(url);
@@ -89,6 +90,17 @@ describe('live session updates (Pusher protocol)', () => {
     sockets[0].receive('other.event', {}, CONFIG.channel);
 
     expect(onChange).toHaveBeenCalledTimes(2);
+  });
+
+  it('also passes on the extra events it was given, by name', () => {
+    const { live, sockets, onChange } = harness(CONFIG, { events: ['sign-requests.changed', 'apps.moved'] });
+    live.start();
+    sockets[0].receive('sign-requests.changed', { what: 'sign-requests.changed' }, CONFIG.channel);
+    sockets[0].receive('apps.moved', {}, CONFIG.channel);
+    sockets[0].receive('sign-requests.changed', {}, 'private-signature-agent.someone-else');
+    sockets[0].receive('other.event', {}, CONFIG.channel);
+
+    expect(onChange.mock.calls).toEqual([['sign-requests.changed'], ['apps.moved']]);
   });
 
   it('answers pings', () => {

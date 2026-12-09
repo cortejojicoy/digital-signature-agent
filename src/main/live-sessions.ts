@@ -7,8 +7,9 @@
 //           → pusher:subscribe {channel, auth}
 //   then the server's event on that channel → onChange()
 //
-// Only a nudge: on any event the agent re-reads the session list from the
-// server, so nothing here is trusted beyond "something changed". If the
+// Only a nudge: on any event the agent re-reads the session list (or, for
+// sign-requests.changed and apps.moved, the "To sign" list) from the server,
+// so nothing here is trusted beyond "something changed". If the
 // socket can't be kept up, the agent's periodic refresh still catches up.
 import type { LiveUpdates } from './api';
 
@@ -29,8 +30,13 @@ export interface LiveSessionsOptions {
   config: LiveUpdates;
   /** Signs the subscription: returns the `auth` string from the server. */
   authorize(socketId: string, channel: string): Promise<string>;
-  /** The channel's event arrived, or the subscription (re)started: re-read the list. */
-  onChange(): void;
+  /**
+   * The channel's event arrived (`event`: its name), or the subscription
+   * (re)started (no event: re-read everything).
+   */
+  onChange(event?: string): void;
+  /** More events on the same channel, e.g. sign-requests.changed (send-for-signature-plan.md §4). */
+  events?: string[];
   /** Plain ws:// is allowed only where plain http:// is (Developer mode). */
   allowInsecure?: boolean;
   socket?: SocketFactory;
@@ -169,7 +175,8 @@ export class LiveSessions {
       case 'pusher:error':
         return;
       default:
-        if (message.channel === config.channel && message.event === config.event) this.options.onChange();
+        if (message.channel !== config.channel || typeof message.event !== 'string') return;
+        if (message.event === config.event || this.options.events?.includes(message.event)) this.options.onChange(message.event);
     }
   }
 

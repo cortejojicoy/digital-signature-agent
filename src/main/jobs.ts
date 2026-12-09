@@ -121,8 +121,9 @@ export class JobRunner {
    * prompt (Touch ID / Hello) is the approval. A certificate pairing still
    * opens the window, for its password. One at a time per app.
    */
-  handleWebSession(server: PairedServer): Promise<JobOutcome> {
-    return this.enqueue(`web_session:${server.id}`, () => this.runWebSession(server));
+  /** `path`: where the browser lands once signed in (a document to sign). */
+  handleWebSession(server: PairedServer, path?: string): Promise<JobOutcome> {
+    return this.enqueue(`web_session:${server.id}`, () => this.runWebSession(server, path));
   }
 
   private enqueue(id: string, task: () => Promise<JobOutcome>): Promise<JobOutcome> {
@@ -182,7 +183,7 @@ export class JobRunner {
     return this.confirmAndSign(api, creds, job, server);
   }
 
-  private async runWebSession(server: PairedServer): Promise<JobOutcome> {
+  private async runWebSession(server: PairedServer, path?: string): Promise<JobOutcome> {
     const id = `web_session:${server.id}`;
     let job: AgentJob;
     let api: AgentApi;
@@ -190,7 +191,7 @@ export class JobRunner {
     try {
       api = this.deps.apiFor(server);
       creds = this.deps.credentialsFor(server);
-      job = await api.openWebSession(creds);
+      job = await api.openWebSession(creds, path);
     } catch (err) {
       if (err instanceof ApiError && err.unauthorized) this.deps.onUnauthorized?.(server);
       return failure(id, err);
