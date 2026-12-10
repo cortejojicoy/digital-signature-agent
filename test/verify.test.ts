@@ -124,11 +124,11 @@ describe('lookup client', () => {
 
     // The live hub before the release: POST /lookup hits only the GET /verify/{uuid} route.
     const old = mockFetch({ [lookup(A)]: { status: 405 }, [lookup(B)]: { status: 404 } });
-    expect(await lookupRecordWithReason([A, B], fp, old.fetch)).toEqual({ answer: null, failure: 'unsupported' });
+    expect(await lookupRecordWithReason([A, B], fp, old.fetch)).toEqual({ answer: null, failure: 'unsupported', answers: [] });
 
     // One app merely offline might have answered: that is "unavailable".
     const mixed = mockFetch({ [lookup(A)]: { status: 405 }, [lookup(B)]: 'offline' });
-    expect(await lookupRecordWithReason([A, B], fp, mixed.fetch)).toEqual({ answer: null, failure: 'unavailable' });
+    expect(await lookupRecordWithReason([A, B], fp, mixed.fetch)).toEqual({ answer: null, failure: 'unavailable', answers: [] });
 
     const down = mockFetch({ [lookup(A)]: { status: 503 }, [lookup(B)]: { text: '<html>' } });
     expect((await lookupRecordWithReason([A, B], fp, down.fetch)).failure).toBe('unavailable');
