@@ -18,9 +18,11 @@ export interface Settings {
    * (rfid-uplb-binding-plan.html, "Keyboard readers"). Only these are listened to.
    */
   wedgeDevices: string[];
+  /** Offer to verify signed PDFs that land in Downloads (send-for-signature-plan.html, "Verify"). On by default. */
+  offerVerifyDownloads: boolean;
 }
 
-const DEFAULTS: Settings = { developerMode: false, keyStorage: null, wedgeDevices: [] };
+const DEFAULTS: Settings = { developerMode: false, keyStorage: null, wedgeDevices: [], offerVerifyDownloads: true };
 const KEY_STORAGES: ReadonlySet<unknown> = new Set(['platform', 'pkcs12']);
 const VID_PID = /^[0-9a-f]{4}:[0-9a-f]{4}$/;
 export const MAX_WEDGE_DEVICES = 4;
@@ -43,6 +45,7 @@ export class SettingsStore {
       developerMode: saved?.developerMode === true,
       keyStorage: KEY_STORAGES.has(saved?.keyStorage) ? (saved!.keyStorage as KeySource) : null,
       wedgeDevices: cleanWedgeDevices(saved?.wedgeDevices),
+      offerVerifyDownloads: saved?.offerVerifyDownloads !== false,
     };
     return this.get();
   }
