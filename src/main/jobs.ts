@@ -27,6 +27,8 @@ export type JobOutcome =
 export interface ConfirmRequest {
   job: AgentJob;
   server: PairedServer;
+  /** Why this sign-in was asked for, e.g. the document a Send for Signature is about. Shown as text. */
+  note?: string;
 }
 
 /**
@@ -111,8 +113,9 @@ export class JobRunner {
   }
 
   /** A sign-in runs in the same queue as jobs. */
-  handleLogin(link: LoginLink): Promise<JobOutcome> {
-    return this.enqueue(link.challengeId, () => this.runLogin(link));
+  /** `note`: why the hub asked (a pushed offer); a link from the browser has none. */
+  handleLogin(link: LoginLink, note?: string): Promise<JobOutcome> {
+    return this.enqueue(link.challengeId, () => this.runLogin(link, note));
   }
 
   /**
@@ -158,7 +161,7 @@ export class JobRunner {
     return this.confirmAndSign(api, creds, job, server);
   }
 
-  private async runLogin(link: LoginLink): Promise<JobOutcome> {
+  private async runLogin(link: LoginLink, note?: string): Promise<JobOutcome> {
     // Unlike a job link, the user is waiting on this: say why nothing happens.
     const server = this.deps.store.get(link.serverId);
     if (!server) return { result: 'failed', jobId: link.challengeId, error: NOT_PAIRED, code: 'not_paired' };
@@ -180,7 +183,7 @@ export class JobRunner {
       if (isUuid(job?.uuid)) await api.rejectJob(creds, job.uuid, 'invalid_job').catch(() => {});
       return { result: 'failed', jobId: link.challengeId, error: problem };
     }
-    return this.confirmAndSign(api, creds, job, server);
+    return this.confirmAndSign(api, creds, job, server, { note });
   }
 
   private async runWebSession(server: PairedServer, path?: string): Promise<JobOutcome> {
@@ -210,7 +213,7 @@ export class JobRunner {
     creds: Credentials,
     job: AgentJob,
     server: PairedServer,
-    opts: { preApproved?: boolean } = {},
+    opts: { preApproved?: boolean; note?: string } = {},
   ): Promise<JobOutcome> {
     const sign =
       this.deps.signIdentity ??
@@ -221,7 +224,7 @@ export class JobRunner {
     let card: CardTap | undefined;
     let preApproved = opts.preApproved === true;
     for (;;) {
-      const answer = preApproved ? true : await this.deps.confirm({ job, server }, retry);
+      const answer = preApproved ? true : await this.deps.confirm(opts.note ? { job, server, note: opts.note } : { job, server }, retry);
       preApproved = false;
       const approval = typeof answer === 'boolean' ? { approved: answer } : answer;
       if (!approval.approved) {

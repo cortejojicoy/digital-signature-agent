@@ -45,7 +45,12 @@ export interface PairLink {
   code: string;
 }
 
-export type AgentLink = JobLink | PresenceLink | LoginLink | PairLink;
+/** "Check it in the app" on a hub's Verify page: opens Verify a PDF. Carries nothing. */
+export interface VerifyLinkRequest {
+  kind: 'verify';
+}
+
+export type AgentLink = JobLink | PresenceLink | LoginLink | PairLink | VerifyLinkRequest;
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const TOKEN = /^[A-Za-z0-9_-]{43}$/; // 32 random bytes, base64url, no padding
@@ -101,6 +106,11 @@ export function parseLink(raw: string, policy: OriginPolicy = {}): AgentLink | n
     const serverId = params.get('s') ?? '';
     if (!UUID.test(challengeId) || !TOKEN.test(token) || !SERVER_ID.test(serverId)) return null;
     return { kind: 'login', challengeId, token, serverId };
+  }
+
+  if (segments[0] === 'verify' && segments.length === 1) {
+    if (!onlyParams(params, [])) return null;
+    return { kind: 'verify' };
   }
 
   if (segments[0] === 'pair' && segments.length === 1) {

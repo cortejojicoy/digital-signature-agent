@@ -179,6 +179,7 @@ export function ConfirmView({ jobId }: { jobId: string }) {
       <main className="page">
         {header}
         <section className="card match-card">
+          {job.login.note && <div className="title">{job.login.note}</div>}
           <div className="sub">Does your browser show this code?</div>
           {code.length <= 6 ? (
             <div className="match-code" aria-label={`Match code ${code.split('').join(' ')}`}>
@@ -215,7 +216,7 @@ export function ConfirmView({ jobId }: { jobId: string }) {
         </section>
 
         {passwordField}
-        <Hint>Only if the codes match and you just chose Sign in.</Hint>
+        <Hint>{job.login.note ? 'Only if the codes match and you just sent this document for signature.' : 'Only if the codes match and you just chose Sign in.'}</Hint>
         {actions}
       </main>
     );

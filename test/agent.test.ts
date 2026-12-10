@@ -1,6 +1,6 @@
 // End to end: the real Agent (pairing, jobs, API client, store) against the
 // mock server over HTTP, with a software key store.
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { networkInterfaces, tmpdir } from 'node:os';
 import path from 'node:path';
@@ -32,6 +32,8 @@ interface Harness {
   /** "To sign" notifications, and apps announced as moved. */
   notices: SignRequestNotice[];
   moved: string[];
+  /** Titles of documents Open moved a hub tab to. */
+  tabs: string[];
   pairNow(): Promise<void>;
 }
 
@@ -55,6 +57,7 @@ async function setup(opts: { server?: MockServerOptions; keystore?: MemoryKeySto
     opened: [],
     notices: [],
     moved: [],
+    tabs: [],
     agent: null as unknown as Agent,
     async pairNow() {
       const { uuid, userCode } = server.startPairing();
@@ -81,6 +84,7 @@ async function setup(opts: { server?: MockServerOptions; keystore?: MemoryKeySto
     },
     onSignRequestNotice: (notice) => h.notices.push(notice),
     onAppMoved: (name) => h.moved.push(name),
+    onOpenedInTab: (request) => h.tabs.push(request.title),
   });
   harness = h;
   return h;
@@ -1134,6 +1138,94 @@ describe('to sign (send-for-signature-plan.md §4)', () => {
 
     expect(await h.agent.refreshSignRequests()).toBe(false);
     expect(h.agent.signRequests()).toEqual([]);
+  });
+
+  // ── v4: Open in your tab, and the sign-in prompt (send-for-signature-plan.html) ──
+
+  async function withTab(h: Harness) {
+    const session = h.server.addSession(h.store.list()[0].deviceUuid);
+    await h.agent.refreshSessions();
+    h.server.signRequests = [request()];
+    await h.agent.refreshSignRequests();
+    return session;
+  }
+
+  it('moves the hub tab this computer signed in, with no Touch ID and no new tab', async () => {
+    const h = await hub();
+    const session = await withTab(h);
+    h.server.tabDelivers = true;
+    const prompts = h.keystore.prompts.length;
+
+    const outcome = await h.agent.openSignRequest('test-server', REQ);
+
+    expect(outcome).toEqual({ result: 'completed', jobId: `open_in_tab:${REQ}` });
+    expect(h.server.tabOpens).toEqual([{ sid: session.sid, path: `/sign/${DOC}` }]);
+    expect(h.server.webSessionPaths).toEqual([]);
+    expect(h.opened).toEqual([]);
+    expect(h.keystore.prompts.length).toBe(prompts);
+    expect(h.tabs).toEqual(['IPCR Q3 2026']);
+  });
+
+  it('opens one new tab when no hub tab answers', async () => {
+    const h = await hub();
+    await withTab(h);
+    h.server.tabDelivers = false;
+
+    const outcome = await h.agent.openSignRequest('test-server', REQ);
+
+    expect(outcome.result).toBe('completed');
+    expect(h.server.tabOpens).toHaveLength(1);
+    expect(h.server.webSessionPaths).toEqual([`/sign/${DOC}`]);
+    expect(h.opened).toHaveLength(1);
+    expect(h.tabs).toEqual([]);
+  });
+
+  it('opens a new tab, without asking the hub, when this computer has no browser session there', async () => {
+    const h = await hub();
+    h.server.signRequests = [request()];
+    await h.agent.refreshSignRequests();
+
+    await h.agent.openSignRequest('test-server', REQ);
+
+    expect(h.server.tabOpens).toEqual([]);
+    expect(h.opened).toHaveLength(1);
+  });
+
+  it('falls back to a new tab on a hub without tab moves', async () => {
+    const h = await hub();
+    await withTab(h);
+    h.server.tabDelivers = 'no-endpoint';
+
+    expect((await h.agent.openSignRequest('test-server', REQ)).result).toBe('completed');
+    expect(h.opened).toHaveLength(1);
+  });
+
+  it('confirms a sign-in the hub pushed after Send for Signature, once, with its document', async () => {
+    const h = await hub();
+    const { uuid, link } = h.server.createLogin({ matchCode: '42-17' });
+    const token = new URL(link).searchParams.get('t')!;
+    h.server.loginOffers = [{ challenge: uuid.toUpperCase(), token, title: 'IPCR Q3 2026', browser: 'Chrome on macOS' }];
+
+    await h.agent.takeLoginOffers('test-server');
+
+    expect(h.confirms).toHaveLength(1);
+    expect(h.confirms[0]).toMatchObject({ note: 'To check signers for “IPCR Q3 2026”', job: { purpose: 'login', login: { match_code: '42-17' } } });
+    expect(h.server.loginJob(uuid)).toMatchObject({ status: 'completed' });
+
+    // The same offer again (a repeated nudge): no second prompt.
+    await h.agent.takeLoginOffers('test-server');
+    expect(h.confirms).toHaveLength(1);
+  });
+
+  it('ignores a malformed offer and an older hub without offers', async () => {
+    const h = await hub();
+    h.server.loginOffers = [{ challenge: 'nope', token: 'x' }, { challenge: randomUUID(), token: 'short' }];
+    await h.agent.takeLoginOffers('test-server');
+    expect(h.confirms).toEqual([]);
+
+    h.server.loginOffers = false;
+    await h.agent.takeLoginOffers('test-server');
+    expect(h.confirms).toEqual([]);
   });
 
   it("removes a moved app's direct pairing, and says so once", async () => {

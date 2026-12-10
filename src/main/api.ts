@@ -190,6 +190,18 @@ export interface WebSessionList {
   live_updates: LiveUpdates | null;
 }
 
+/** A pending sign-in for this account's browser (GET /signature/agent/login-offers). */
+export interface LoginOfferWire {
+  challenge: string;
+  token: string;
+  title: string | null;
+  browser: string | null;
+}
+
+export interface LoginOfferList {
+  offers: LoginOfferWire[];
+}
+
 /** A document waiting on this computer's account at a hub (GET /signature/agent/sign-requests). */
 export interface SignRequestWire {
   id: string;
@@ -346,6 +358,20 @@ export class AgentApi {
   /** What waits on this computer's account at a hub, and apps that now sign only there (send-for-signature-plan.md §4). */
   listSignRequests(creds: Credentials): Promise<SignRequestList> {
     return this.request('GET', `${BASE}/sign-requests`, undefined, creds);
+  }
+
+  /**
+   * Sign-ins the hub started for this account's browser after a Send for
+   * Signature (send-for-signature-plan.html, "Sign-in prompt"). Each is
+   * claimed like a kukuxsign://login link.
+   */
+  listLoginOffers(creds: Credentials): Promise<LoginOfferList> {
+    return this.request('GET', `${BASE}/login-offers`, undefined, creds);
+  }
+
+  /** Asks the hub to move an open tab of browser session `sid` to `path`. */
+  openInTab(creds: Credentials, sid: string, path: string): Promise<{ delivered?: unknown }> {
+    return this.request('POST', `${BASE}/sessions/${encodeURIComponent(sid)}/open`, { path }, creds);
   }
 
   /** The browser sessions this computer started that are still live. */

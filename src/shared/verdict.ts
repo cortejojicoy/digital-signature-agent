@@ -67,12 +67,63 @@ export interface LookupDocument {
   status: string;
 }
 
+/**
+ * What the hub says about the Verify code printed in the file
+ * (send-for-signature-plan.html, "Verify"), when the agent sent one.
+ */
+export interface LookupCode {
+  /** false: no document at that hub has this code. */
+  known: boolean;
+  /** true: the file's recognised record is the document the code names. */
+  matches: boolean;
+  title: string | null;
+  status: string | null;
+  signed: number;
+  required: number;
+}
+
 /** A 200 from POST /signature/verify/lookup. */
 export interface LookupRecord {
   verdict: LookupVerdict;
   issuer: string;
   document: LookupDocument | null;
   slots: LookupSlot[];
+  /** Only when a Verify code was sent and the server knows the field. */
+  code?: LookupCode | null;
+}
+
+/** The Verify link found in the file, and what its hub said about the code. */
+export interface VerifyLinkReport {
+  /** XXXX-XXXX-XXXX. */
+  code: string;
+  host: string;
+  /** The link's host is an app this computer is paired with. */
+  paired: boolean;
+  /** null: not asked (unpaired host), or the server didn't answer the code. */
+  answer: LookupCode | null;
+}
+
+/**
+ * What to add about the file's Verify button, or null when the verdict
+ * already says it all. A Verify button proves nothing by itself: anyone can
+ * print one on a forged file, so these only ever warn.
+ */
+export function describeVerifyLink(link: VerifyLinkReport | null): { tone: 'warning' | 'error'; text: string } | null {
+  if (!link) return null;
+  if (!link.paired) {
+    return {
+      tone: 'error',
+      text: `This file's Verify button points to ${link.host}, which isn't paired with this computer. Don't trust what that page says.`,
+    };
+  }
+  const answer = link.answer;
+  if (!answer) return null;
+  if (!answer.known) return { tone: 'error', text: `Its Verify code ${link.code} isn't one ${link.host} issued.` };
+  if (!answer.matches) {
+    const named = answer.title ? `“${answer.title}”` : 'a document';
+    return { tone: 'warning', text: `Its Verify button names ${named} at ${link.host}, but this file isn't the copy ${link.host} holds.` };
+  }
+  return null;
 }
 
 export function isRecordVerdict(verdict: string): verdict is RecordVerdict {

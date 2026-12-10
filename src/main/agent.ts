@@ -3,7 +3,7 @@
 // and a mock server.
 import { X509Certificate } from 'node:crypto';
 
-import { AgentApi, ApiError, type Credentials, type FetchLike, type LiveUpdates, type WebSession } from './api';
+import { AgentApi, ApiError, type Credentials, type FetchLike, type LiveUpdates, type LoginOfferWire, type WebSession } from './api';
 import {
   CertificateError,
   certificateErrorFrom,
@@ -26,7 +26,7 @@ import {
   type PairingPreview,
   type PairOptions,
 } from './pairing';
-import { normalizeOrigin, normalizeUserCode, parseLink, type OriginPolicy, type PairLink, type PresenceLink } from './protocol';
+import { isUuid, normalizeOrigin, normalizeUserCode, parseLink, type OriginPolicy, type PairLink, type PresenceLink } from './protocol';
 import { LiveSessions, type SocketFactory } from './live-sessions';
 import {
   SignRequestNotices,
@@ -72,12 +72,22 @@ export interface AgentOptions extends OriginPolicy {
   onSignRequestsChanged?(): void;
   /** An app now signs only through a hub: its direct pairing here was removed. Say so once. */
   onAppMoved?(appName: string): void;
+  /** "Open" moved a hub tab this computer signed in, instead of opening a new one. */
+  onOpenedInTab?(request: SignRequestSummary): void;
+  /** kukuxsign://verify: show Verify a PDF. */
+  onVerifyLink?(): void;
   /** For tests: the clock the daily reminders use. */
   now?: () => number;
 }
 
 /** Live events on the agent's channel that change the "To sign" list. */
 const SIGN_REQUEST_EVENTS = ['sign-requests.changed', 'apps.moved'];
+/** The hub started a sign-in for this account's browser (send-for-signature-plan.html, "Sign-in prompt"). */
+const LOGIN_OFFER_EVENT = 'login.offered';
+const LIVE_EVENTS = [...SIGN_REQUEST_EVENTS, LOGIN_OFFER_EVENT];
+/** A link token: 32 random bytes, base64url, no padding (as in protocol.ts). */
+const LINK_TOKEN = /^[A-Za-z0-9_-]{43}$/;
+const MAX_SEEN_OFFERS = 200;
 
 /** A browser this computer signed in to at a hub (package docs/hub/sessions.md). */
 export interface WebSessionSummary {
@@ -173,6 +183,11 @@ export class Agent {
   private readonly signRequestLists = new Map<string, SignRequestSummary[]>();
   /** Hubs without a "To sign" endpoint (older servers): not asked again this run. */
   private readonly noSignRequests = new Set<string>();
+  /** Hubs without login offers or tab moves (older releases): not asked again this run. */
+  private readonly noLoginOffers = new Set<string>();
+  private readonly noOpenInTab = new Set<string>();
+  /** Offers already acted on, so a repeated nudge never prompts twice. */
+  private readonly seenOffers = new Set<string>();
   private readonly notices: SignRequestNotices;
 
   constructor(private readonly options: AgentOptions) {
@@ -740,13 +755,70 @@ export class Agent {
     return changed;
   }
 
-  /** "Open" on a document: sign in to its hub in the browser, landing on the document. */
+  /**
+   * "Open" on a document. First the hub tab this computer already signed in
+   * (send-for-signature-plan.html, "Open in your tab"): no new tab and no
+   * Touch ID, since that tab is signed in and signing still asks. Without
+   * one, or when no tab answers, sign in a browser and land on the document.
+   */
   async openSignRequest(serverId: string, requestId: string): Promise<JobOutcome> {
     const request = (this.signRequestLists.get(serverId) ?? []).find((r) => r.id === requestId);
     if (!request) {
       return { result: 'failed', jobId: `web_session:${serverId}`, error: 'This document is no longer waiting on you.', code: 'not_waiting' };
     }
+    if (await this.openInExistingTab(serverId, request.path)) {
+      this.options.onOpenedInTab?.(request);
+      return { result: 'completed', jobId: `open_in_tab:${request.id}` };
+    }
     return this.openWebSession(serverId, request.path);
+  }
+
+  /** true when a tab of this computer's most recent browser session at that hub took the path. */
+  private async openInExistingTab(serverId: string, path: string): Promise<boolean> {
+    const server = this.options.store.get(serverId);
+    if (!server || !this.webSessionServers.has(serverId) || this.noOpenInTab.has(serverId)) return false;
+    const latest = [...(this.sessionLists.get(serverId) ?? [])].sort((a, b) =>
+      (b.lastSeenAt ?? b.createdAt ?? '').localeCompare(a.lastSeenAt ?? a.createdAt ?? ''),
+    )[0];
+    if (!latest) return false;
+    try {
+      const answer = await this.apiFor(server.origin).openInTab(this.credentialsFor(server), latest.sid, path);
+      return answer?.delivered === true;
+    } catch (err) {
+      if (err instanceof ApiError && err.unauthorized) await this.forget(server);
+      // 404: that session ended; the list catches up. 405/501: a hub without tabs support.
+      else if (err instanceof ApiError && err.status === 404) void this.refreshSessions(serverId).catch(() => {});
+      else if (err instanceof ApiError && (err.status === 405 || err.status === 501)) this.noOpenInTab.add(serverId);
+      return false;
+    }
+  }
+
+  /**
+   * Sign-ins the hub started for this account's browser after a Send for
+   * Signature. Each is claimed and confirmed exactly like a kukuxsign://login
+   * link from that browser; the match code is still checked by the person.
+   */
+  async takeLoginOffers(serverId: string): Promise<void> {
+    const server = this.options.store.get(serverId);
+    if (!server || !this.webSessionServers.has(serverId) || this.noLoginOffers.has(serverId)) return;
+    let wires: unknown[];
+    try {
+      const list = await this.apiFor(server.origin).listLoginOffers(this.credentialsFor(server));
+      wires = Array.isArray(list?.offers) ? list.offers.slice(0, 5) : [];
+    } catch (err) {
+      if (err instanceof ApiError && err.unauthorized) await this.forget(server);
+      else if (err instanceof ApiError && (err.status === 404 || err.status === 405)) this.noLoginOffers.add(serverId);
+      return;
+    }
+    for (const wire of wires) {
+      const offer = toLoginOffer(wire);
+      if (!offer || this.seenOffers.has(offer.challenge)) continue;
+      this.seenOffers.add(offer.challenge);
+      if (this.seenOffers.size > MAX_SEEN_OFFERS) this.seenOffers.delete(this.seenOffers.values().next().value!);
+      const note = offer.title ? `To check signers for “${offer.title}”` : 'To check signers for a document you sent';
+      const outcome = await this.jobs.handleLogin({ kind: 'login', challengeId: offer.challenge, token: offer.token, serverId }, note);
+      this.options.onJobOutcome?.(outcome);
+    }
   }
 
   /**
@@ -791,8 +863,12 @@ export class Agent {
         const { auth } = await this.apiFor(live.origin).authorizeChannel(this.credentialsFor(live), socketId, channel);
         return auth;
       },
-      events: SIGN_REQUEST_EVENTS,
+      events: LIVE_EVENTS,
       onChange: (event) => {
+        if (event === undefined || event === LOGIN_OFFER_EVENT) {
+          void this.takeLoginOffers(server.id).catch(() => {});
+          if (event === LOGIN_OFFER_EVENT) return;
+        }
         if (event === undefined || !SIGN_REQUEST_EVENTS.includes(event)) {
           void this.refreshSessions(server.id)
             .then((changed) => changed && this.options.onServersChanged?.())
@@ -824,6 +900,10 @@ export class Agent {
     }
     if (link.kind === 'presence') {
       await this.reportPresence(link);
+      return null;
+    }
+    if (link.kind === 'verify') {
+      this.options.onVerifyLink?.();
       return null;
     }
     const outcome = link.kind === 'login' ? await this.jobs.handleLogin(link) : await this.jobs.handle(link);
@@ -994,4 +1074,14 @@ function hostOf(origin: string): string {
   } catch {
     return origin;
   }
+}
+
+/** A login offer from the hub, checked; null when it doesn't hold together. */
+export function toLoginOffer(wire: unknown): { challenge: string; token: string; title: string | null } | null {
+  if (!wire || typeof wire !== 'object') return null;
+  const w = wire as Partial<LoginOfferWire>;
+  const challenge = typeof w.challenge === 'string' ? w.challenge.toLowerCase() : '';
+  if (!isUuid(challenge) || typeof w.token !== 'string' || !LINK_TOKEN.test(w.token)) return null;
+  const title = typeof w.title === 'string' ? w.title.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 200) : '';
+  return { challenge, token: w.token, title: title || null };
 }

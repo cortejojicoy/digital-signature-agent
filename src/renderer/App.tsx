@@ -53,6 +53,7 @@ export function App() {
     const onHash = () => setRoute(parseHash());
     window.addEventListener('hashchange', onHash);
     const offToSign = window.agent.onShowToSign(() => setRoute({ name: 'to-sign' }));
+    const offShowVerify = window.agent.onShowVerify(() => setRoute({ name: 'verify' }));
     const off = window.agent.onPairPrefill((p) =>
       setRoute(p.certificate ? { name: 'pair-certificate', origin: p.origin, code: p.code } : { name: 'pair', origin: p.origin, code: p.code }),
     );
@@ -86,6 +87,7 @@ export function App() {
       window.removeEventListener('drop', onDrop);
       off();
       offToSign();
+      offShowVerify();
       offRequested();
       offFinished();
     };

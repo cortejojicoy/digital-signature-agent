@@ -267,6 +267,12 @@ export class MockSigningServer {
   signRequests: unknown[] | false = [];
   /** GET /signature/agent/sign-requests: `moved_apps`. */
   movedApps: unknown[] = [];
+  /** GET /signature/agent/login-offers: `offers`. false = an older hub (404). */
+  loginOffers: unknown[] | false = [];
+  /** POST /signature/agent/sessions/{sid}/open: what a tab answers. false = an older hub (404 for every sid). */
+  tabDelivers: boolean | 'no-endpoint' = false;
+  /** Each tab move asked for: sid and path. */
+  readonly tabOpens: Array<{ sid: string; path: unknown }> = [];
   /** The `path` each POST /web-sessions asked to land on (undefined: none). */
   readonly webSessionPaths: Array<string | undefined> = [];
   readonly broadcastSecret = 'mock-broadcast-secret';
@@ -560,6 +566,15 @@ export class MockSigningServer {
       }
       if (this.webSessions && this.signRequests !== false && method === 'GET' && path === '/signature/agent/sign-requests') {
         return send(res, 200, { requests: this.signRequests, moved_apps: this.movedApps });
+      }
+      if (this.webSessions && this.loginOffers !== false && method === 'GET' && path === '/signature/agent/login-offers') {
+        return send(res, 200, { offers: this.loginOffers });
+      }
+      if (this.webSessions && this.tabDelivers !== 'no-endpoint' && method === 'POST' && (m = /^\/signature\/agent\/sessions\/(hs_[0-9A-Za-z]{26})\/open$/.exec(path))) {
+        const session = this.liveSessionsOf(device.uuid).find((s) => s.sid === m![1]);
+        if (!session) throw new HttpError(404, 'not_found', 'No such session.');
+        this.tabOpens.push({ sid: session.sid, path: json.path });
+        return send(res, 200, { delivered: this.tabDelivers });
       }
       if (this.webSessions && method === 'GET' && path === '/signature/agent/sessions') {
         return send(res, 200, {

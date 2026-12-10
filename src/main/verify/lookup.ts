@@ -11,7 +11,7 @@
 // shown as text, never markup.
 import type * as pkijs from 'pkijs';
 
-import { LOOKUP_VERDICTS, isRecordVerdict, type LookupDocument, type LookupRecord, type LookupSlot } from '../../shared/verdict';
+import { LOOKUP_VERDICTS, isRecordVerdict, type LookupCode, type LookupDocument, type LookupRecord, type LookupSlot } from '../../shared/verdict';
 import type { FetchLike } from '../api';
 import type { TrustAnchor } from '../store';
 import { parsePemCertificates } from './pdfSignature';
@@ -25,11 +25,15 @@ const MAX_CA_RESPONSE = 64 * 1024;
 const MAX_SLOTS = 100;
 const MAX_TEXT = 300;
 const HEX64 = /^[0-9a-f]{64}$/;
+/** A Verify code as sent: 12 Crockford base32 characters. */
+const CODE = /^[0-9A-HJKMNP-TV-Z]{12}$/;
 
 export interface Fingerprints {
   sha256: string;
   /** null: the file has no signature. */
   signedRevisionSha256: string | null;
+  /** The file's Verify code (12 characters, no dashes), sent only to the origin its link names. */
+  code?: { origin: string; value: string } | null;
 }
 
 export interface LookupAnswer {
@@ -70,15 +74,15 @@ export async function lookupRecordWithReason(
   fingerprints: Fingerprints,
   fetch: FetchLike,
   timeoutMs = DEFAULT_TIMEOUT_MS,
-): Promise<{ answer: LookupAnswer | null; failure: LookupFailure | null }> {
+): Promise<{ answer: LookupAnswer | null; failure: LookupFailure | null; answers: LookupAnswer[] }> {
   const results = await Promise.all(origins.map((origin) => askOneDetailed(origin, fingerprints, fetch, timeoutMs)));
   const answered = results.flatMap((result, i) => ('record' in result ? [{ origin: origins[i], record: result.record }] : []));
   const answer = answered.find((a) => a.record.verdict !== 'not_issued') ?? answered[0] ?? null;
 
-  if (answer) return { answer, failure: null };
+  if (answer) return { answer, failure: null, answers: answered };
 
   const unsupported = results.length > 0 && results.every((r) => 'failure' in r && r.failure === 'unsupported');
-  return { answer: null, failure: unsupported ? 'unsupported' : 'unavailable' };
+  return { answer: null, failure: unsupported ? 'unsupported' : 'unavailable', answers: answered };
 }
 
 /** One origin's answer, or null for anything but a well-formed 200. */
@@ -96,7 +100,11 @@ async function askOneDetailed(origin: string, fingerprints: Fingerprints, fetch:
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
       // Only when the file was saved again after signing; otherwise it's the same hash.
-      body: JSON.stringify({ sha256, signed_revision_sha256: revision !== null && revision !== sha256 ? revision : null }),
+      body: JSON.stringify({
+        sha256,
+        signed_revision_sha256: revision !== null && revision !== sha256 ? revision : null,
+        ...(fingerprints.code && fingerprints.code.origin === origin && CODE.test(fingerprints.code.value) ? { code: fingerprints.code.value } : {}),
+      }),
       credentials: 'omit',
       redirect: 'error',
       signal: AbortSignal.timeout(timeoutMs),
@@ -136,7 +144,23 @@ export function parseLookupResponse(data: unknown): LookupRecord | null {
     slots.push(slot);
   }
 
-  return { verdict: verdict as LookupRecord['verdict'], issuer, document, slots };
+  // Older servers omit `code`; a malformed one is dropped, not the whole answer.
+  const record: LookupRecord = { verdict: verdict as LookupRecord['verdict'], issuer, document, slots };
+  if ('code' in data) record.code = parseCode(data.code);
+  return record;
+}
+
+function parseCode(raw: unknown): LookupCode | null {
+  if (!isObject(raw) || typeof raw.known !== 'boolean' || typeof raw.matches !== 'boolean') return null;
+  const count = (n: unknown) => (Number.isSafeInteger(n) && (n as number) >= 0 ? (n as number) : 0);
+  return {
+    known: raw.known,
+    matches: raw.known && raw.matches,
+    title: raw.title === null || raw.title === undefined ? null : text(raw.title),
+    status: raw.status === null || raw.status === undefined ? null : text(raw.status),
+    signed: count(raw.signed),
+    required: count(raw.required),
+  };
 }
 
 function parseDocument(raw: unknown): LookupDocument | null {

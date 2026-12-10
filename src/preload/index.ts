@@ -60,6 +60,10 @@ const bridge: AgentBridge = {
   // The page hands over a File from a drop, never a path of its own choosing.
   verifyDroppedFile: (file) => ipcRenderer.invoke(IPC.verifyPdf, pathOf(file)),
   openVerifiedPdf: (token) => ipcRenderer.invoke(IPC.openVerifiedPdf, String(token)),
+  getVerifyPrefs: () => ipcRenderer.invoke(IPC.getVerifyPrefs),
+  setOfferVerifyDownloads: (on) => ipcRenderer.invoke(IPC.setOfferVerifyDownloads, on === true),
+  verifyRecent: (token) => ipcRenderer.invoke(IPC.verifyRecent, String(token)),
+  installQuickAction: () => ipcRenderer.invoke(IPC.installQuickAction),
   getCardReaders: () => ipcRenderer.invoke(IPC.getCardReaders),
   identifyKeyboardReader: () => ipcRenderer.invoke(IPC.identifyKeyboardReader),
   cancelIdentifyKeyboardReader: () => ipcRenderer.invoke(IPC.cancelIdentifyKeyboardReader),
@@ -74,6 +78,7 @@ const bridge: AgentBridge = {
   openSignRequest: (serverId, requestId) => ipcRenderer.invoke(IPC.openSignRequest, String(serverId), String(requestId)),
   onSignRequestsChanged: (cb) => subscribe(IPC.signRequestsChanged, cb),
   onShowToSign: (cb) => subscribe(IPC.showToSign, cb),
+  onShowVerify: (cb) => subscribe(IPC.showVerify, cb),
   onStatusChanged: (cb) => subscribe(IPC.statusChanged, cb),
   onPairingProgress: (cb) => subscribe(IPC.pairingProgress, cb),
   onPairPrefill: (cb) => subscribe(IPC.pairPrefill, cb),
@@ -81,6 +86,7 @@ const bridge: AgentBridge = {
   onUpdateChanged: (cb) => subscribe(IPC.updateChanged, cb),
   onVerifyRequested: (cb) => subscribe(IPC.verifyRequested, cb),
   onVerifyFinished: (cb) => subscribe(IPC.verifyFinished, cb),
+  onVerifyPrefsChanged: (cb) => subscribe(IPC.verifyPrefsChanged, cb),
 };
 
 contextBridge.exposeInMainWorld('agent', bridge);

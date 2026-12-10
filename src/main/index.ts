@@ -45,6 +45,7 @@ import {
   type PairingResult,
   type StatusView,
   type UpdateView,
+  type VerifyPrefs,
   type VerifyResult,
 } from '../shared/ipc';
 import { Agent, type CertificateSummary } from './agent';
@@ -61,6 +62,8 @@ import { Store, sealedTokenCipher, type TokenCipher } from './store';
 import { ALL_RELEASES_PAGE } from './release';
 import { checkForUpdates, getUpdateStatus, installUpdate, startUpdater } from './updater';
 import { PdfFileError, PdfVerifier, readPdfFile } from './verify/verifier';
+import { DownloadsWatcher } from './downloads-watch';
+import { installQuickAction, quickActionInstalled } from './quick-action';
 
 const APP_ROOT = path.join(__dirname, '..', '..');
 const RENDERER_DIR = path.join(APP_ROOT, 'dist', 'renderer');
@@ -78,6 +81,8 @@ const CERTIFICATE_FILE_TTL_MS = 5 * 60_000;
 const MAX_CERTIFICATE_FILE = 64 * 1024;
 // Checked PDFs the page may ask to open in the PDF viewer, by token.
 const MAX_VERIFIED_FILES = 20;
+/** electron-builder.yml appId: what the Finder Quick Action opens files with. */
+const APP_BUNDLE_ID = 'com.kukux.signagent';
 
 // System Settings → Privacy & Security → Input Monitoring, which keyboard-type
 // card readers need on macOS. No app can turn it on for itself.
@@ -155,6 +160,10 @@ function main(): void {
   const pendingFiles: string[] = [];
   const verifiedFiles = new Map<string, string>();
   let verifyRequests = 0;
+  // Signed PDFs that land in Downloads (send-for-signature-plan.html, "Verify"),
+  // and the tokens the page holds for them.
+  let downloadsWatcher: DownloadsWatcher | null = null;
+  const recentTokens = new Map<string, string>();
 
   interface PendingConfirm {
     request: ConfirmRequest;
@@ -303,6 +312,12 @@ function main(): void {
         rebuildTray?.();
       },
       onAppMoved: (name) => notify(`${name} now signs through UPLB Signature.`, 'Its old pairing on this computer was removed.'),
+      // Open moved a hub tab (send-for-signature-plan.html, "Open in your tab").
+      onOpenedInTab: (request) => {
+        void bringBrowserForward();
+        notify('Opened in your UPLB Signature tab.', request.title);
+      },
+      onVerifyLink: () => showVerify(),
     });
 
     verifier = new PdfVerifier({
@@ -336,7 +351,11 @@ function main(): void {
       },
       5 * 60_000,
     );
-    app.on('before-quit', () => agent?.stopLiveUpdates());
+    app.on('before-quit', () => {
+      agent?.stopLiveUpdates();
+      downloadsWatcher?.stop();
+    });
+    syncDownloadsWatcher();
     createTray();
     startUpdater(broadcastUpdate);
 
@@ -578,6 +597,30 @@ function main(): void {
     notification.show();
   }
 
+  /**
+   * macOS: activate the default browser, so the tab the hub just moved is in
+   * front if it is that window's active tab. A page can't take focus from
+   * another app, and Windows has no way to raise another app's window.
+   */
+  async function bringBrowserForward(): Promise<void> {
+    if (process.platform !== 'darwin') return;
+    try {
+      const browser = await app.getApplicationInfoForProtocol('https://');
+      if (browser.path.endsWith('.app')) await shell.openPath(browser.path);
+    } catch {
+      // No default browser known: the notification says where it went.
+    }
+  }
+
+  /** The main window at Verify a PDF (kukuxsign://verify, from a hub's Verify page). */
+  function showVerify(): void {
+    const fresh = !mainWindow || mainWindow.isDestroyed();
+    const win = showMainWindow();
+    if (process.platform === 'darwin') app.focus({ steal: true });
+    if (fresh || win.webContents.isLoading()) win.webContents.once('did-finish-load', () => win.webContents.send(IPC.showVerify));
+    else win.webContents.send(IPC.showVerify);
+  }
+
   /** The main window at the "To sign" list. */
   function showToSign(): void {
     const fresh = !mainWindow || mainWindow.isDestroyed();
@@ -772,6 +815,44 @@ function main(): void {
     return token;
   }
 
+  // ── Signed downloads (send-for-signature-plan.html, "Verify") ──
+
+  /** Starts or stops watching Downloads to match the setting. */
+  function syncDownloadsWatcher(): void {
+    const on = settings?.get().offerVerifyDownloads !== false;
+    if (!on) {
+      downloadsWatcher?.stop();
+      return;
+    }
+    downloadsWatcher ??= new DownloadsWatcher({
+      dir: app.getPath('downloads'),
+      onSignedPdf: (file) => {
+        notify(`${file.name} is signed. Verify it?`, 'Just downloaded. Click to check it.', () => openFileFromOs(file.path));
+        broadcastVerifyPrefs();
+      },
+    });
+    downloadsWatcher.start();
+  }
+
+  async function verifyPrefs(): Promise<VerifyPrefs> {
+    const recent = (downloadsWatcher?.recent() ?? []).map((file) => {
+      const token = randomBytes(16).toString('hex');
+      recentTokens.set(token, file.path);
+      return { token, name: file.name, at: file.at };
+    });
+    while (recentTokens.size > MAX_VERIFIED_FILES) recentTokens.delete(recentTokens.keys().next().value!);
+    return {
+      offerDownloads: settings?.get().offerVerifyDownloads !== false,
+      watching: downloadsWatcher?.running === true,
+      recent,
+      quickAction: process.platform !== 'darwin' ? 'unsupported' : (await quickActionInstalled()) ? 'installed' : 'available',
+    };
+  }
+
+  function broadcastVerifyPrefs(): void {
+    for (const win of BrowserWindow.getAllWindows()) win.webContents.send(IPC.verifyPrefsChanged);
+  }
+
   /** A PDF opened with the agent from Finder / Explorer: show the window, then the verdict. */
   function openFileFromOs(filePath: string): void {
     if (!verifier) {
@@ -940,7 +1021,7 @@ function main(): void {
         // Only for their own purpose, so no other job can look like a sign-in.
         login:
           job.purpose === 'login' && job.login
-            ? { matchCode: job.login.match_code, browser: job.login.browser ?? '', ip: job.login.ip ?? '' }
+            ? { matchCode: job.login.match_code, browser: job.login.browser ?? '', ip: job.login.ip ?? '', note: pending.request.note }
             : undefined,
         transfer: job.purpose === 'transfer' && job.transfer ? { name: job.transfer.name, device: job.transfer.device } : undefined,
         card: job.rfid?.required
@@ -1023,6 +1104,27 @@ function main(): void {
       if (!file) return { ok: false, error: 'Check the file again to open it.' };
       const error = await shell.openPath(file);
       return error ? { ok: false, error } : { ok: true };
+    });
+    handle(IPC.getVerifyPrefs, () => verifyPrefs());
+    handle(IPC.setOfferVerifyDownloads, async (on: unknown): Promise<VerifyPrefs> => {
+      await settings!.update({ offerVerifyDownloads: on === true });
+      syncDownloadsWatcher();
+      return verifyPrefs();
+    });
+    // Only a file the watcher reported: the page holds a token, never a path.
+    handle(IPC.verifyRecent, async (token: unknown): Promise<VerifyResult> => {
+      const file = recentTokens.get(String(token));
+      if (!file) return { ok: false, error: 'That file is no longer in the list.', code: 'not_found' };
+      return verifyFile(file);
+    });
+    handle(IPC.installQuickAction, async (): Promise<{ ok: boolean; error?: string }> => {
+      if (process.platform !== 'darwin') return { ok: false, error: 'Only on macOS.' };
+      try {
+        await installQuickAction(APP_BUNDLE_ID);
+        return { ok: true };
+      } catch {
+        return { ok: false, error: 'The Quick Action couldn\u2019t be added.' };
+      }
     });
     handle(IPC.removeCertificate, async (id: unknown): Promise<CertificateRemoveResult> => {
       try {
