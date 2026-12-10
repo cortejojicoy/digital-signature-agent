@@ -8,6 +8,13 @@ When tagging a release, rename `Unreleased` to the version, e.g.
 
 ## Unreleased
 
+- **Sign-in prompt**: after you click **Send for Signature** in an app, UPLB Signature asks right away to sign in the browser tab that went to the hub. It shows the document and the same code as the page; approve with Touch ID, Windows Hello or your certificate password, and the tab signs in where it is
+- **Open** moves the UPLB Signature tab you already have to the document, with no new tab and no Touch ID (signing still asks). It opens a new tab only when there's no hub tab, and says **Opened in your UPLB Signature tab.** when it reused one
+- **Verify**: when a signed PDF lands in Downloads, one notification offers to check it (**IPCR Q3 2026.pdf is signed. Verify it?**). Verify a PDF lists the last ones, and a switch there turns this off
+- Right-click a PDF and choose **Verify with UPLB Signature**: in Explorer after installing, and in Finder after **Add to Finder** on the Verify screen
+- Verify reads the Verify button UPLB Signature prints on signed PDFs, and warns when it points to a site this computer isn't paired with, or names a document the file isn't a copy of
+- **Check it in the app** on a UPLB Signature Verify page opens Verify a PDF
+
 - **To sign**: a new tile, first in the tools row, shows how many documents wait on your signature at UPLB Signature. Its screen lists them by app, and **Open** signs you in with Touch ID or Windows Hello and lands on the document
 - A notification says when a document needs your signature (**IPCR Q3 2026 needs your signature**, or **3 documents need your signature**), and reminds you once a day while one still waits. The tray menu shows **3 to sign**
 - When an app moves to signing through UPLB Signature, its old pairing on this computer is removed by itself, once: **Performance now signs through UPLB Signature.**
