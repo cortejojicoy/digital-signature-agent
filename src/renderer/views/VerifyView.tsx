@@ -5,8 +5,8 @@
 // as plain text.
 import { useEffect, useState } from 'react';
 
-import type { VerifyReportView, VerifyResult } from '../../shared/ipc';
-import { COPY, copyTitle, describeEmbedded, describeSlot, type LookupSlot, type Tone, type Verdict } from '../../shared/verdict';
+import type { VerifyPrefs, VerifyReportView, VerifyResult } from '../../shared/ipc';
+import { COPY, copyTitle, describeEmbedded, describeSlot, describeVerifyLink, type LookupSlot, type Tone, type Verdict } from '../../shared/verdict';
 import { Icon } from '../icons';
 import { Button, Hint, Notice, PageHeader, Spinner } from '../ui';
 
@@ -89,8 +89,99 @@ export function VerifyView({ request, onBack }: Props) {
         </Notice>
       )}
 
+      <SignedDownloads onResult={(result) => setState(stateFor(result))} />
+
       <Hint>The file stays on this computer. Only its fingerprint goes to your paired apps.</Hint>
     </main>
+  );
+}
+
+/**
+ * Signed PDFs the agent noticed in Downloads, the switch for that, and (on
+ * macOS) the Finder Quick Action (send-for-signature-plan.html, "Verify").
+ */
+function SignedDownloads({ onResult }: { onResult: (result: VerifyResult) => void }) {
+  const [prefs, setPrefs] = useState<VerifyPrefs | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let live = true;
+    const load = () => void window.agent.getVerifyPrefs().then((p) => live && setPrefs(p));
+    load();
+    const off = window.agent.onVerifyPrefsChanged(load);
+    return () => {
+      live = false;
+      off();
+    };
+  }, []);
+
+  if (!prefs) return null;
+
+  const check = async (token: string) => {
+    setBusy(token);
+    try {
+      onResult(await window.agent.verifyRecent(token));
+    } finally {
+      setBusy(null);
+    }
+  };
+  const addQuickAction = async () => {
+    setError(null);
+    const result = await window.agent.installQuickAction();
+    if (!result.ok) setError(result.error ?? 'The Quick Action couldn\u2019t be added.');
+    setPrefs(await window.agent.getVerifyPrefs());
+  };
+
+  return (
+    <section className="card" aria-labelledby="signed-downloads-title">
+      {prefs.recent.length > 0 && (
+        <>
+          <h2 id="signed-downloads-title" className="card-label">
+            Recent signed PDFs
+          </h2>
+          <ul className="slot-list">
+            {prefs.recent.slice(0, 2).map((file) => (
+              <li key={file.token} className="slot-row">
+                <div className="grow">
+                  <div className="title verify-file-name">{file.name}</div>
+                  <div className="sub">Downloaded {new Date(file.at).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}</div>
+                </div>
+                <Button size="sm" disabled={busy !== null} onClick={() => void check(file.token)}>
+                  {busy === file.token ? 'Checking…' : 'Verify'}
+                </Button>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+      <label className="toggle-row">
+        <span className="grow">
+          <span className="toggle-title" id={prefs.recent.length > 0 ? undefined : 'signed-downloads-title'}>
+            Offer to verify signed downloads
+          </span>
+          <span className="sub">{prefs.offerDownloads && !prefs.watching ? 'Downloads can\u2019t be watched on this computer.' : 'One notice when a signed PDF lands in Downloads.'}</span>
+        </span>
+        <input
+          type="checkbox"
+          role="switch"
+          className="switch"
+          checked={prefs.offerDownloads}
+          onChange={(e) => void window.agent.setOfferVerifyDownloads(e.target.checked).then(setPrefs)}
+        />
+      </label>
+      {prefs.quickAction === 'available' && (
+        <button type="button" className="link-btn link-accent" onClick={() => void addQuickAction()}>
+          Add “Verify with UPLB Signature” to Finder
+        </button>
+      )}
+      {prefs.quickAction === 'installed' && <div className="sub">In Finder: right-click a PDF › Quick Actions › Verify with UPLB Signature.</div>}
+      {error && (
+        <Notice tone="error" role="alert">
+          {error}
+        </Notice>
+      )}
+    </section>
   );
 }
 
@@ -108,6 +199,7 @@ function Report({ report, onAnother, onBack }: { report: VerifyReportView; onAno
   const document = record?.document ?? null;
   const context = { issuer: report.issuer, document };
   const copy = COPY[verdict];
+  const linkNote = describeVerifyLink(report.verifyLink ?? null);
   // "The server didn't answer, try again" is wrong in two cases: nothing is
   // paired, so there was no one to ask; or the app answered that it has no
   // PDF verification yet (an older release), so trying again won't help.
@@ -142,7 +234,12 @@ function Report({ report, onAnother, onBack }: { report: VerifyReportView; onAno
         </div>
       </section>
 
-      {!report.paired && <Notice tone="info">Pair with UPLB Signature to check the record.</Notice>}
+      {linkNote && (
+        <Notice tone={linkNote.tone} role={linkNote.tone === 'error' ? 'alert' : undefined}>
+          {linkNote.text}
+        </Notice>
+      )}
+      {!report.paired && !linkNote && <Notice tone="info">Pair with UPLB Signature to check the record.</Notice>}
 
       {/* The view's one scrolling region: the signatures and the file's facts. */}
       <div className="page-fill page-stack">
