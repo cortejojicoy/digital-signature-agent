@@ -10,10 +10,11 @@ import path from 'node:path';
 
 import * as pkijs from 'pkijs';
 
-import { combineVerdict, type Inspection, type LookupRecord, type Verdict } from '../../shared/verdict';
+import { combineVerdict, type Inspection, type LookupRecord, type Verdict, type VerifyLinkReport } from '../../shared/verdict';
 import type { FetchLike } from '../api';
 import { lookupRecordWithReason, TrustAnchors, type LookupFailure, type TrustAnchorStore } from './lookup';
 import { findSignatures, inspectPdf, signedBytes, verifyCms } from './pdfSignature';
+import { compactCode, findVerifyLinks } from './verifyLink';
 
 export const MAX_PDF_BYTES = 50 * 1024 * 1024;
 const PDF_HEADER = Buffer.from('%PDF-', 'latin1');
@@ -99,6 +100,8 @@ export interface VerifyReport {
   record: LookupRecord | null;
   /** Why record is null when apps were asked: "unsupported" means no app has PDF verification yet. */
   lookupFailure: LookupFailure | null;
+  /** The hub Verify button printed in the file, if any. */
+  verifyLink: VerifyLinkReport | null;
 }
 
 export interface VerifierOptions {
@@ -132,6 +135,9 @@ export class PdfVerifier {
     // Fingerprints and "is it intact" first; trust needs to know whom to ask.
     const local = await inspectPdf(bytes, []);
     const targets = uniqueOrigins(this.options.targets());
+    // The first Verify link wins; its code goes only to the paired app the link names.
+    const link = findVerifyLinks(bytes)[0] ?? null;
+    const linkTarget = link ? (targets.find((t) => sameOrigin(t.origin, link.origin)) ?? null) : null;
 
     if (targets.length === 0) {
       return {
@@ -143,12 +149,17 @@ export class PdfVerifier {
         inspection: local,
         record: null,
         lookupFailure: null,
+        verifyLink: link && { code: link.code, host: link.host, paired: false, answer: null },
       };
     }
 
-    const { answer, failure } = await lookupRecordWithReason(
+    const { answer, failure, answers } = await lookupRecordWithReason(
       targets.map((t) => t.origin),
-      { sha256: local.sha256, signedRevisionSha256: local.signedRevisionSha256 },
+      {
+        sha256: local.sha256,
+        signedRevisionSha256: local.signedRevisionSha256,
+        code: link && linkTarget ? { origin: linkTarget.origin, value: compactCode(link.code) } : null,
+      },
       this.options.fetch,
       this.options.timeoutMs,
     );
@@ -174,6 +185,13 @@ export class PdfVerifier {
       inspection,
       record: answer?.record ?? null,
       lookupFailure: answer ? null : failure,
+      verifyLink: link && {
+        code: link.code,
+        host: link.host,
+        paired: linkTarget !== null,
+        // The code was asked of linkTarget only; its answer rides on that origin's record.
+        answer: (linkTarget && answers.find((a) => a.origin === linkTarget.origin)?.record.code) ?? null,
+      },
     };
   }
 
@@ -211,6 +229,14 @@ export class PdfVerifier {
     }
 
     return results;
+  }
+}
+
+function sameOrigin(a: string, b: string): boolean {
+  try {
+    return new URL(a).origin === new URL(b).origin;
+  } catch {
+    return false;
   }
 }
 
