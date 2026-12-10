@@ -3,7 +3,7 @@
 import type { PendingRevokeSummary, UnpairResult } from '../main/agent';
 import type { SignRequestSummary } from '../main/sign-requests';
 import type { DeviceType } from '../main/device-type';
-import type { Inspection, LookupRecord, Verdict } from './verdict';
+import type { Inspection, LookupRecord, Verdict, VerifyLinkReport } from './verdict';
 
 export type { DeviceType, PendingRevokeSummary, UnpairResult };
 
@@ -39,6 +39,12 @@ export const IPC = {
   chooseAndVerifyPdf: 'agent:choose-and-verify-pdf',
   verifyPdf: 'agent:verify-pdf',
   openVerifiedPdf: 'agent:open-verified-pdf',
+  // Signed PDFs noticed in Downloads, and the switch for that (send-for-signature-plan.html)
+  getVerifyPrefs: 'agent:get-verify-prefs',
+  setOfferVerifyDownloads: 'agent:set-offer-verify-downloads',
+  verifyRecent: 'agent:verify-recent',
+  installQuickAction: 'agent:install-quick-action',
+  verifyPrefsChanged: 'agent:verify-prefs-changed',
   // ID card readers (rfid-uplb-binding-plan.html)
   getCardReaders: 'agent:get-card-readers',
   identifyKeyboardReader: 'agent:identify-keyboard-reader',
@@ -63,6 +69,7 @@ export const IPC = {
   verifyFinished: 'agent:verify-finished',
   signRequestsChanged: 'agent:sign-requests-changed',
   showToSign: 'agent:show-to-sign',
+  showVerify: 'agent:show-verify',
 } as const;
 
 export type ProtectionLevel = 'secure_enclave' | 'tpm' | 'software';
@@ -268,7 +275,8 @@ export interface JobView {
   /** The hub app that asked, shown as "<app> asks: <document>". */
   requestingApp?: string;
   /** Purpose `login`: the code the browser shows, and which browser it is. */
-  login?: { matchCode: string; browser: string; ip: string };
+  /** `note`: why the hub asked, for a sign-in it pushed after Send for Signature. */
+  login?: { matchCode: string; browser: string; ip: string; note?: string };
   /** Purpose `transfer`: whose signature moves, and to which computer. */
   transfer?: { name: string; device: string };
   /** A certificate pairing: the certificate that signs. */
@@ -357,6 +365,24 @@ export interface VerifyReportView {
    * has PDF verification yet (an older release), so retrying won't help.
    */
   lookupFailure: 'unsupported' | 'unavailable' | null;
+  /** The hub Verify button printed in the file, and what its hub said about the code. */
+  verifyLink: VerifyLinkReport | null;
+}
+
+/** A signed PDF the agent noticed in Downloads. The page never sees its path. */
+export interface RecentSignedPdfView {
+  token: string;
+  name: string;
+  at: number;
+}
+
+export interface VerifyPrefs {
+  offerDownloads: boolean;
+  /** false: the folder couldn't be watched. */
+  watching: boolean;
+  recent: RecentSignedPdfView[];
+  /** macOS only. */
+  quickAction: 'installed' | 'available' | 'unsupported';
 }
 
 export type VerifyFileErrorCode = 'not_found' | 'not_a_file' | 'empty' | 'too_large' | 'not_pdf' | 'unreadable';
@@ -423,6 +449,14 @@ export interface AgentBridge {
   verifyDroppedFile(file: File): Promise<VerifyResult>;
   /** Opens a checked file in the system's PDF viewer. */
   openVerifiedPdf(token: string): Promise<{ ok: boolean; error?: string }>;
+  /** The Downloads switch, the recent signed PDFs and whether the Finder Quick Action can be installed. */
+  getVerifyPrefs(): Promise<VerifyPrefs>;
+  setOfferVerifyDownloads(on: boolean): Promise<VerifyPrefs>;
+  /** Checks one of getVerifyPrefs().recent by its token. */
+  verifyRecent(token: string): Promise<VerifyResult>;
+  /** macOS: puts "Verify with UPLB Signature" in Finder's Quick Actions. */
+  installQuickAction(): Promise<{ ok: boolean; error?: string }>;
+  onVerifyPrefsChanged(cb: () => void): () => void;
   getCardReaders(): Promise<CardReadersView>;
   /** Waits up to 30 s for a tap on a keyboard-type reader, then remembers that reader. */
   identifyKeyboardReader(): Promise<IdentifyReaderResult>;
@@ -448,6 +482,8 @@ export interface AgentBridge {
   onSignRequestsChanged(cb: () => void): () => void;
   /** A notification for several documents, or the tray's "3 to sign", was clicked. */
   onShowToSign(cb: () => void): () => void;
+  /** kukuxsign://verify from a hub's Verify page. */
+  onShowVerify(cb: () => void): () => void;
   onStatusChanged(cb: () => void): () => void;
   onPairingProgress(cb: (p: PairingProgressView) => void): () => void;
   /** `certificate`: the agent is in certificate mode, so pair with the password screen (§3.1). */
